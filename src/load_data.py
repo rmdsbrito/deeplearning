@@ -26,7 +26,7 @@ REPO_URL = f"https://huggingface.co/datasets/M1keR/coco-dominant10-64/resolve/{R
 SPLITS = ("train", "validation", "test")
 CLASSES = ("airplane", "bus", "cat", "dog", "elephant",
            "giraffe", "horse", "motorcycle", "train", "truck")
-DEFAULT_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+DEFAULT_ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
 
 
 def download(root=DEFAULT_ROOT):
