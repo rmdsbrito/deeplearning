@@ -1,19 +1,17 @@
-from load_data import load_coco_dominant10
-from data import SPLITS, channel_stats, image_loaders
-from train import get_device, set_seed, count_parameters, train
-from metrics import accuracy
+import itertools
+import sys
+from datetime import datetime
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
-import torch.optim as optim
-from torchvision import datasets, transforms
-from torch.autograd import Variable
-from torch.utils.data.sampler import SubsetRandomSampler
-import time
-import copy
+from torch import nn
 
+from data import SPLITS, channel_stats, image_loaders
+from load_data import load_coco_dominant10
+from metrics import accuracy
+from train import count_parameters, get_device, set_seed, train
 
 # TODO:
 # test with F1 score, or per-class accuracy
@@ -22,77 +20,207 @@ import copy
 # clip gradient test
 
 
-class LogisticRegression(nn.Module):
-    def __init__(self, input_size, num_classes):
+class MLP(nn.Module):
+    def __init__(self, dim_layers, activation=nn.ReLU, dropout=0.0):
         super().__init__()
-        self.linear = nn.Linear(input_size, num_classes)
+        layers = [nn.Flatten()]
+        for i, (in_dim, out_dim) in enumerate(itertools.pairwise(dim_layers)):
+            layers.append(nn.Linear(in_dim, out_dim))
+            if i < len(dim_layers) - 2:
+                layers.extend([activation(), nn.Dropout(dropout)])
+        self.net = nn.Sequential(*layers)
 
     def forward(self, x):
-        x = x.flatten(start_dim=1)
-        return self.linear(x)
+        return self.net(x)
 
 
-def validation_score(model, val_loader) -> float:
+class CNN(nn.Module):
+    def __init__(self, channels=(32, 64, 128), num_classes=10, dropout=0.2):
+        super().__init__()
+        blocks = []
+        for in_c, out_c in itertools.pairwise((3, *channels)):
+            blocks.extend(
+                [
+                    nn.Conv2d(in_c, out_c, kernel_size=3, padding=1),
+                    nn.ReLU(),
+                    nn.MaxPool2d(2),
+                ]
+            )
+        self.net = nn.Sequential(
+            *blocks,
+            nn.AdaptiveAvgPool2d(1),
+            nn.Flatten(),
+            nn.Dropout(dropout),
+            nn.Linear(channels[-1], num_classes),
+        )
+
+    def forward(self, x):
+        return self.net(x)
+
+
+def validation_score(model, loader) -> float:
     device = next(model.parameters()).device
-    predictions = []
-    labels = []
+    predictions, labels = [], []
     with torch.no_grad():
-        for images, batch_labels in val_loader:
+        for images, batch_labels in loader:
             predictions.append(model(images.to(device)).argmax(dim=1).cpu())
             labels.append(batch_labels.cpu())
     return accuracy(torch.cat(predictions), torch.cat(labels))
 
 
-def classify():
-    device = get_device()
-    print(f"Device: {device}")
-
-    set_seed(0)
-    # Define model
-    model = LogisticRegression(input_size=3 * 64**2, num_classes=10).to(device)
-
-    print(f"Number of parameters: {count_parameters(model)}")
-    # Define the loss function and optimizer
-    optimizer = torch.optim.SGD(model.parameters(), lr=0.01, momentum=0.5)
-
-    # Load data
+def load_classification_data(batch_size=64):
+    """Load data, normalize with train-set channel stats, and print split summaries."""
     data = load_coco_dominant10()
-    # data["train"]["images"][i].shape = (3, 64, 64)
-
     mean, std = channel_stats(data["train"]["images"])
-    dataset_loaders = image_loaders(data, 64, mean, std)
+    loaders = dict(zip(SPLITS, image_loaders(data, batch_size, mean, std)))
     print(f"Normalization with mean: {mean}, std: {std} (train set)")
 
-    # Data statistics
-    for i, split in enumerate(SPLITS):
-        d = dataset_loaders[i]
-        labels = d.dataset.labels
-        counts = torch.bincount(labels, minlength=10)
+    for split, loader in loaders.items():
+        counts = torch.bincount(loader.dataset.labels, minlength=10)
         print(f"{split:>10}: Class distribution {counts}")
-        print(f"{split:>10}: Number of examples {len(d.dataset)}, number of batches: {len(d)}")
+        print(f"{split:>10}: Examples {len(loader.dataset)}, batches {len(loader)}")
+    return loaders
 
-    # Train
-    # Output: history = {"train_loss": [], "val_score": [], "seconds": [], "best_epoch": 0}
-    loss_fn = lambda model, batch: F.cross_entropy(model(batch[0]), batch[1])
-    history = train(model, optimizer, loss_fn,
-                    dataset_loaders[SPLITS.index("train")],
-                    lambda model: validation_score(model, dataset_loaders[SPLITS.index("validation")]),
-                    50, patience=20, device=device, verbose=True)
 
-    print(f"Best epoch: {history['best_epoch']}")
-    print(f"Best validation score: {history['val_score'][history['best_epoch'] - 1]:.4f}")
+def plot_band(axis, curves, color, ylabel):
+    for curve in curves:
+        axis.plot(range(1, len(curve) + 1), curve, color=color, alpha=0.25)
 
-    test_accuracy = validation_score(model, dataset_loaders[SPLITS.index("test")])
-    print(f"Test accuracy (for best validation checkpoint): {test_accuracy:.4f}")
+    max_epochs = max(map(len, curves))
+    means, stds = [], []
+    for epoch in range(max_epochs):
+        vals = torch.tensor([c[epoch] for c in curves if epoch < len(c)])
+        means.append(vals.mean().item())
+        stds.append(vals.std(unbiased=False).item())
 
-    # plot losses
-    plt.plot(history["train_loss"], '-b', label='Train')
-    plt.plot(history["val_score"], '--r', label='Validation')
-    plt.xlabel('Epoch')
-    plt.ylabel('Loss')
-    plt.legend()
+    epochs = range(1, max_epochs + 1)
+    axis.plot(epochs, means, color=color, linewidth=2, label="Mean")
+    if len(curves) > 1:
+        axis.fill_between(
+            epochs,
+            [m - s for m, s in zip(means, stds)],
+            [m + s for m, s in zip(means, stds)],
+            color=color,
+            alpha=0.15,
+            label="±1 std",
+        )
+    axis.set_xlabel("Epoch")
+    axis.set_ylabel(ylabel)
+    axis.legend()
+
+
+def plot_results(histories, name):
+    fig, (ax_loss, ax_val) = plt.subplots(1, 2, figsize=(10, 4))
+    plot_band(ax_loss, [h["train_loss"] for h in histories], "tab:blue", "Train loss")
+    plot_band(
+        ax_val, [h["val_score"] for h in histories], "tab:red", "Validation accuracy"
+    )
+    fig.suptitle(name)
+    fig.tight_layout()
+
+    output_dir = Path("output/classify")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    fig.savefig(output_dir / f"{name}_{stamp}.png", dpi=300, bbox_inches="tight")
     plt.show()
 
 
+def run_experiment(
+    name,
+    make_model,
+    make_optimizer,
+    loaders,
+    device,
+    make_scheduler=None,
+    epochs=50,
+    patience=10,
+    seeds=(64, 65, 66),
+):
+    """Train and evaluate a model configuration across one or more seeds."""
+    print(f"\n--- {name} ---")
+    loss_fn = lambda model, batch: F.cross_entropy(model(batch[0]), batch[1])
+    val_fn = lambda model: validation_score(model, loaders["validation"])
+    histories, val_accs, test_accs = [], [], []
+
+    for seed in seeds:
+        set_seed(seed)
+        model = make_model().to(device)
+        if seed == seeds[0]:
+            print(f"Parameters: {count_parameters(model)}")
+        optimizer = make_optimizer(model)
+        scheduler = make_scheduler(optimizer) if make_scheduler else None
+
+        history = train(
+            model,
+            optimizer,
+            loss_fn,
+            loaders["train"],
+            val_fn,
+            epochs,
+            scheduler=scheduler,
+            patience=patience,
+            device=device,
+        )
+        best_val = history["val_score"][history["best_epoch"] - 1]
+        test_acc = validation_score(model, loaders["test"])
+        print(
+            f"{name} seed {seed}: best epoch {history['best_epoch']}, "
+            f"val acc {best_val:.4f}, test acc {test_acc:.4f}"
+        )
+        histories.append(history)
+        val_accs.append(best_val)
+        test_accs.append(test_acc)
+
+    val_t, test_t = torch.tensor(val_accs), torch.tensor(test_accs)
+    if len(seeds) > 1:
+        print(f"Val acc:  {val_t.mean():.4f} +/- {val_t.std(unbiased=True):.4f}")
+        print(f"Test acc: {test_t.mean():.4f} +/- {test_t.std(unbiased=True):.4f}")
+    total_secs = sum(sum(h["seconds"]) for h in histories)
+    print(f"Total training time: {total_secs:.1f}s")
+    plot_results(histories, name)
+
+
 if __name__ == "__main__":
-    classify()
+    MODELS = {"logreg", "mlp", "cnn"}
+    selected = set(sys.argv[1:]) or MODELS
+    if unknown := selected - MODELS:
+        raise ValueError(
+            f"Unknown experiment(s): {', '.join(sorted(unknown))}; choose from {', '.join(sorted(MODELS))}"
+        )
+
+    device = get_device()
+    print(f"Device: {device}")
+    loaders = load_classification_data(batch_size=64)
+
+    # 2.1 Linear baseline - Multinomial Logistic Regression (MLP with no hidden layers)
+    if "logreg" in selected:
+        run_experiment(
+            "LogisticRegression",
+            lambda: MLP([3 * 64**2, 10]),
+            lambda m: torch.optim.SGD(m.parameters(), lr=0.01, momentum=0.5),
+            loaders,
+            device,
+        )
+
+    # 2.2 MLP
+    if "mlp" in selected:
+        run_experiment(
+            "MLP",
+            lambda: MLP([3 * 64**2, 256, 128, 10], activation=nn.ReLU, dropout=0.2),
+            lambda m: torch.optim.SGD(m.parameters(), lr=0.01, momentum=0.5),
+            loaders,
+            device,
+            make_scheduler=lambda opt: torch.optim.lr_scheduler.StepLR(
+                opt, step_size=15, gamma=0.5
+            ),
+        )
+
+    # 2.3 CNN
+    if "cnn" in selected:
+        run_experiment(
+            "CNN",
+            lambda: CNN(),
+            lambda m: torch.optim.Adam(m.parameters(), lr=1e-3),
+            loaders,
+            device,
+        )
