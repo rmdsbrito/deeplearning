@@ -1,10 +1,6 @@
 import itertools
-import json
 import sys
-from datetime import datetime
-from pathlib import Path
 
-import matplotlib.pyplot as plt
 import torch
 import torch.nn.functional as F
 from torch import nn
@@ -13,6 +9,7 @@ from data import SPLITS, channel_stats, image_loaders
 from load_data import load_coco_dominant10
 from metrics import accuracy
 from train import count_parameters, get_device, set_seed, train
+from utils import plot_results
 
 # TODO:
 # test with F1 score, or per-class accuracy
@@ -93,52 +90,6 @@ def load_classification_data(batch_size=128, verbose=False, device=None):
             print(f"{split:>10}: Class distribution {counts}")
             print(f"{split:>10}: Examples {len(loader.dataset)}, batches {len(loader)}")
     return loaders
-
-
-def plot_band(axis, curves, color, ylabel):
-    for curve in curves:
-        axis.plot(range(1, len(curve) + 1), curve, color=color, alpha=0.25)
-
-    max_epochs = max(map(len, curves))
-    means, stds = [], []
-    for epoch in range(max_epochs):
-        vals = torch.tensor([c[epoch] for c in curves if epoch < len(c)])
-        means.append(vals.mean().item())
-        stds.append(vals.std(unbiased=False).item())
-
-    epochs = range(1, max_epochs + 1)
-    axis.plot(epochs, means, color=color, linewidth=2, label="Mean")
-    if len(curves) > 1:
-        axis.fill_between(
-            epochs,
-            [m - s for m, s in zip(means, stds)],
-            [m + s for m, s in zip(means, stds)],
-            color=color,
-            alpha=0.15,
-            label="±1 std",
-        )
-    axis.set_xlabel("Epoch")
-    axis.set_ylabel(ylabel)
-    axis.legend()
-
-
-def plot_results(histories, name, run_info=None):
-    fig, (ax_loss, ax_val) = plt.subplots(1, 2, figsize=(10, 4))
-    plot_band(ax_loss, [h["train_loss"] for h in histories], "tab:blue", "Train loss")
-    plot_band(
-        ax_val, [h["val_score"] for h in histories], "tab:red", "Validation accuracy"
-    )
-    fig.tight_layout()
-
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    output_dir = Path("output/classify") / f"{name}_{stamp}"
-    output_dir.mkdir(parents=True, exist_ok=True)
-    fig.savefig(output_dir / "plot.png", dpi=300, bbox_inches="tight")
-    if run_info is not None:
-        with open(output_dir / "results.json", "w") as f:
-            json.dump(run_info, f, indent=2, default=str)
-    print(f"Saved results to: {output_dir}")
-    plt.show()
 
 
 def run_experiment(
