@@ -66,11 +66,11 @@ def predict(model, loader):
     return torch.cat(predictions), torch.cat(labels)
 
 
-def load_classification_data(batch_size=128, verbose=False, device=None):
+def load_classification_data(batch_size=128, flip=False, verbose=False, device=None):
     """Load data, normalize, and optionally print split summaries or preload tensors onto `device`."""
     data = load_coco_dominant10()
     mean, std = channel_stats(data["train"]["images"])
-    loaders = image_loaders(data, batch_size, mean, std)
+    loaders = image_loaders(data, batch_size, mean, std, flip=flip)
 
     if device is not None and device.type == "cuda":
         try:
@@ -185,7 +185,7 @@ if __name__ == "__main__":
 
     device = get_device()
     print(f"Device: {device}")
-    loaders = load_classification_data(batch_size=256, device=device)
+    loaders = load_classification_data(batch_size=256, flip=False, device=device)
 
     # 2.1 Linear baseline - Multinomial Logistic Regression (MLP with no hidden layers)
     if "logreg" in selected:
