@@ -86,7 +86,8 @@ def train(model, optimizer, loss_fn, train_loader, val_score_fn, epochs, schedul
     for epoch in range(1, epochs + 1):
         start = time.time()
         model.train()
-        total_loss, num_batches = 0.0, 0
+        total_loss = torch.zeros((), device=device)
+        num_batches = 0
         for batch in train_loader:
             loss = loss_fn(model, to_device(batch, device))
             optimizer.zero_grad()
@@ -94,7 +95,7 @@ def train(model, optimizer, loss_fn, train_loader, val_score_fn, epochs, schedul
             if grad_clip is not None:
                 nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
             optimizer.step()
-            total_loss += loss.item()
+            total_loss += loss.detach()
             num_batches += 1
         if scheduler is not None:
             scheduler.step()
@@ -102,7 +103,7 @@ def train(model, optimizer, loss_fn, train_loader, val_score_fn, epochs, schedul
         model.eval()
         with torch.no_grad():
             score = val_score_fn(model)
-        history["train_loss"].append(total_loss / num_batches)
+        history["train_loss"].append((total_loss / num_batches).item())
         history["val_score"].append(score)
         history["seconds"].append(time.time() - start)
 

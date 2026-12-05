@@ -60,24 +60,37 @@ class CNN(nn.Module):
 
 
 def validation_score(model, loader) -> float:
+    """Compute validation accuracy."""
     device = next(model.parameters()).device
     predictions, labels = [], []
     with torch.no_grad():
         for images, batch_labels in loader:
-            predictions.append(model(images.to(device)).argmax(dim=1).cpu())
-            labels.append(batch_labels.cpu())
+            images = images.to(device, non_blocking=True)
+            batch_labels = batch_labels.to(device, non_blocking=True)
+            predictions.append(model(images).argmax(dim=1))
+            labels.append(batch_labels)
     return accuracy(torch.cat(predictions), torch.cat(labels))
 
 
-def load_classification_data(batch_size=512, verbose=False):
-    """Load data, normalize with train-set channel stats, and print split summaries."""
+def load_classification_data(batch_size=128, verbose=False, device=None):
+    """Load data, normalize, and optionally print split summaries or preload tensors onto `device`."""
     data = load_coco_dominant10()
     mean, std = channel_stats(data["train"]["images"])
     loaders = dict(zip(SPLITS, image_loaders(data, batch_size, mean, std)))
 
+    if device is not None and device.type == "cuda":
+        try:
+            for loader in loaders.values():
+                loader.dataset.images = loader.dataset.images.to(device)
+                loader.dataset.labels = loader.dataset.labels.to(device)
+        except torch.cuda.OutOfMemoryError:
+            for loader in loaders.values():
+                loader.dataset.images = loader.dataset.images.cpu()
+                loader.dataset.labels = loader.dataset.labels.cpu()
+            torch.cuda.empty_cache()
+
     if verbose:
         print(f"Normalization with mean: {mean}, std: {std} (train set)")
-
         for split, loader in loaders.items():
             counts = torch.bincount(loader.dataset.labels, minlength=10)
             print(f"{split:>10}: Class distribution {counts}")
@@ -223,7 +236,7 @@ if __name__ == "__main__":
 
     device = get_device()
     print(f"Device: {device}")
-    loaders = load_classification_data(batch_size=64)
+    loaders = load_classification_data(batch_size=64, device=device)
 
     # 2.1 Linear baseline - Multinomial Logistic Regression (MLP with no hidden layers)
     if "logreg" in selected:
@@ -243,6 +256,9 @@ if __name__ == "__main__":
             lambda m: torch.optim.SGD(m.parameters(), lr=1e-3, momentum=0.5),
             loaders,
             device,
+            epochs=50,
+            patience=None,
+            # seeds=(0,),
             make_scheduler=lambda opt: torch.optim.lr_scheduler.StepLR(
                 opt, step_size=10, gamma=0.5
             ),
