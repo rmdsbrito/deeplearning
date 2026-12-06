@@ -6,8 +6,8 @@ import torch.nn.functional as F
 from torch import nn
 
 from data import SPLITS, channel_stats, image_loaders
-from load_data import load_coco_dominant10
-from metrics import accuracy
+from load_data import CLASSES, load_coco_dominant10
+from metrics import accuracy, confusion_matrix, per_class_accuracy
 from train import count_parameters, get_device, set_seed, train
 from utils import plot_results
 
@@ -109,6 +109,8 @@ def run_experiment(
     loss_fn = lambda model, batch: F.cross_entropy(model(batch[0]), batch[1])
     val_fn = lambda model: accuracy(*predict(model, val_loader))
     histories, val_accs, test_accs = [], [], []
+    test_matrices = []
+    test_per_class_accs = []
 
     for seed in seeds:
         set_seed(seed)
@@ -145,20 +147,44 @@ def run_experiment(
             device=device,
         )
         best_val = history["val_score"][history["best_epoch"] - 1]
-        test_acc = accuracy(*predict(model, test_loader))
+        test_preds, test_labels = predict(model, test_loader)
+        test_acc = accuracy(test_preds, test_labels)
+        test_matrix = confusion_matrix(test_preds, test_labels)
+        test_per_class = per_class_accuracy(test_preds, test_labels)
         print(
             f"{name} seed {seed}: best epoch {history['best_epoch']}, "
             f"val acc {best_val:.4f}, test acc {test_acc:.4f}"
         )
+        print("Test per-class accuracy:")
+        print("  " + " | ".join(f"{cls}: {value:.4f}" for cls, value in zip(CLASSES, test_per_class)))
+        print("Test confusion matrix (rows=true, columns=predicted):")
+        print("  " + " ".join(f"{cls:>10}" for cls in CLASSES))
+        for cls, row in zip(CLASSES, test_matrix):
+            print(f"  {cls:>10} " + " ".join(f"{int(count):10}" for count in row))
         histories.append(history)
         val_accs.append(best_val)
         test_accs.append(test_acc)
+        test_matrices.append(test_matrix)
+        test_per_class_accs.append(test_per_class)
 
     val_t, test_t = torch.tensor(val_accs), torch.tensor(test_accs)
+    test_matrix_mean = torch.stack(test_matrices).float().mean(dim=0)
+    test_per_class_t = torch.stack(test_per_class_accs)
+    test_per_class_mean = test_per_class_t.mean(dim=0)
+    test_per_class_std = test_per_class_t.std(dim=0, unbiased=True) if len(seeds) > 1 else torch.zeros_like(test_per_class_mean)
     if len(seeds) > 1:
         print(f"Val acc:  {val_t.mean():.4f} +/- {val_t.std(unbiased=True):.4f}")
         print(f"Test acc: {test_t.mean():.4f} +/- {test_t.std(unbiased=True):.4f}")
-    total_secs = sum(sum(h["seconds"]) for h in histories)
+    print("Mean test per-class accuracy:")
+    print("  " + " | ".join(
+        f"{cls}: {mean:.4f} +/- {std:.4f}"
+        for cls, mean, std in zip(CLASSES, test_per_class_mean, test_per_class_std)
+    ))
+    print("Mean test confusion matrix across seeds (rows=true, columns=predicted):")
+    print("  " + " ".join(f"{cls:>10}" for cls in CLASSES))
+    for cls, row in zip(CLASSES, test_matrix_mean):
+        print(f"  {cls:>10} " + " ".join(f"{count:10.2f}" for count in row))
+    total_secs = sum(sum(h["seconds"] ) for h in histories)
     print(f"Total training time: {total_secs:.1f}s")
     run_info = {
         **config,
@@ -166,10 +192,33 @@ def run_experiment(
         "val_acc_std": val_t.std(unbiased=True).item() if len(seeds) > 1 else 0.0,
         "test_acc_mean": test_t.mean().item(),
         "test_acc_std": test_t.std(unbiased=True).item() if len(seeds) > 1 else 0.0,
+        "test_confusion_matrix": {
+            "classes": list(CLASSES),
+            "rows_true_columns_predicted": test_matrix_mean.tolist(),
+        },
+        "test_per_class_accuracy": {
+            cls: {
+                "mean": mean.item(),
+                "std": std.item(),
+            }
+            for cls, mean, std in zip(CLASSES, test_per_class_mean, test_per_class_std)
+        },
         "total_seconds": total_secs,
         "runs": [
-            {"seed": seed, **h, "best_val_acc": v, "test_acc": t}
-            for seed, h, v, t in zip(seeds, histories, val_accs, test_accs)
+            {
+                "seed": seed,
+                **history,
+                "best_val_acc": val,
+                "test_acc": test,
+                "test_confusion_matrix": matrix.tolist(),
+                "test_per_class_accuracy": {
+                    cls: value.item()
+                    for cls, value in zip(CLASSES, per_class)
+                },
+            }
+            for seed, history, val, test, matrix, per_class in zip(
+                seeds, histories, val_accs, test_accs, test_matrices, test_per_class_accs
+            )
         ],
     }
     plot_results(histories, name, run_info=run_info)
@@ -210,7 +259,7 @@ if __name__ == "__main__":
             patience=None,
             # seeds=(0,),
             make_scheduler=lambda opt: torch.optim.lr_scheduler.StepLR(
-                opt, step_size=10, gamma=0.5
+                opt, step_size=10, gamma=0.7
             ),
         )
 
