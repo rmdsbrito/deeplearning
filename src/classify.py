@@ -9,10 +9,11 @@ from data import SPLITS, channel_stats, image_loaders
 from load_data import CLASSES, load_coco_dominant10
 from metrics import accuracy, confusion_matrix, per_class_accuracy
 from train import count_parameters, get_device, set_seed, train
-from utils import plot_results
+from utils import make_warmup_cosine_scheduler, plot_results
 
 # TODO:
-# test with F1 score, or per-class accuracy
+# save model parameters, to keep trained models and predict later again
+# safe stop, train later
 # compare with cosine scheduler
 # implement tqdm, with verbose=False
 # clip gradient test
@@ -33,14 +34,19 @@ class MLP(nn.Module):
 
 
 class CNN(nn.Module):
-    def __init__(self, channels=(32, 64, 128), num_classes=10, dropout=0.2):
+    def __init__(self, channels=(32, 64, 64), num_classes=10, dropout=0.2):
         super().__init__()
         blocks = []
         for in_c, out_c in itertools.pairwise((3, *channels)):
             blocks.extend(
                 [
-                    nn.Conv2d(in_c, out_c, kernel_size=3, padding=1),
+                    nn.Conv2d(in_c, out_c, kernel_size=3, padding=1, bias=False),
+                    nn.BatchNorm2d(out_c),
                     nn.ReLU(),
+                    nn.Conv2d(out_c, out_c, kernel_size=3, padding=1, bias=False),
+                    nn.BatchNorm2d(out_c),
+                    nn.ReLU(),
+                    nn.Dropout2d(dropout),
                     nn.MaxPool2d(2),
                 ]
             )
@@ -241,7 +247,7 @@ if __name__ == "__main__":
         run_experiment(
             "LogisticRegression",
             lambda: MLP([3 * 64**2, 10]),
-            lambda m: torch.optim.SGD(m.parameters(), lr=0.01, momentum=0.5),
+            lambda m: torch.optim.SGD(m.parameters(), lr=0.001, momentum=0.5, weight_decay=0.1),
             loaders,
             device,
         )
@@ -255,7 +261,7 @@ if __name__ == "__main__":
             # lambda m: torch.optim.SGD(m.parameters(), lr=2.83e-3, momentum=0.5),
             loaders,
             device,
-            epochs=50,
+            epochs=100,
             patience=None,
             # seeds=(0,),
             make_scheduler=lambda opt: torch.optim.lr_scheduler.StepLR(
@@ -267,8 +273,12 @@ if __name__ == "__main__":
     if "cnn" in selected:
         run_experiment(
             "CNN",
-            lambda: CNN(),
-            lambda m: torch.optim.Adam(m.parameters(), lr=1e-3),
+            lambda: CNN(dropout=0.1),
+            lambda m: torch.optim.AdamW(m.parameters(), lr=1e-3, weight_decay=1e-4),
             loaders,
             device,
+            epochs=100,
+            seeds=(0,),
+            patience=20,
+            make_scheduler=lambda opt: make_warmup_cosine_scheduler(opt, warmup_epochs=10, epochs=100),
         )
