@@ -1,5 +1,8 @@
 import itertools
+import json
 import sys
+from datetime import datetime
+from pathlib import Path
 
 import torch
 import torch.nn.functional as F
@@ -9,7 +12,7 @@ from data import SPLITS, channel_stats, image_loaders
 from load_data import CLASSES, load_coco_dominant10
 from metrics import accuracy, confusion_matrix, per_class_accuracy
 from train import count_parameters, get_device, set_seed, train
-from utils import make_warmup_cosine_scheduler, plot_results
+from utils import make_warmup_cosine_scheduler, plot_results, visualize_model_weights
 
 # TODO:
 # save model parameters, to keep trained models and predict later again
@@ -162,7 +165,12 @@ def run_experiment(
             f"val acc {best_val:.4f}, test acc {test_acc:.4f}"
         )
         print("Test per-class accuracy:")
-        print("  " + " | ".join(f"{cls}: {value:.4f}" for cls, value in zip(CLASSES, test_per_class)))
+        print(
+            "  "
+            + " | ".join(
+                f"{cls}: {value:.4f}" for cls, value in zip(CLASSES, test_per_class)
+            )
+        )
         print("Test confusion matrix (rows=true, columns=predicted):")
         print("  " + " ".join(f"{cls:>10}" for cls in CLASSES))
         for cls, row in zip(CLASSES, test_matrix):
@@ -177,20 +185,27 @@ def run_experiment(
     test_matrix_mean = torch.stack(test_matrices).float().mean(dim=0)
     test_per_class_t = torch.stack(test_per_class_accs)
     test_per_class_mean = test_per_class_t.mean(dim=0)
-    test_per_class_std = test_per_class_t.std(dim=0, unbiased=True) if len(seeds) > 1 else torch.zeros_like(test_per_class_mean)
+    test_per_class_std = (
+        test_per_class_t.std(dim=0, unbiased=True)
+        if len(seeds) > 1
+        else torch.zeros_like(test_per_class_mean)
+    )
     if len(seeds) > 1:
         print(f"Val acc:  {val_t.mean():.4f} +/- {val_t.std(unbiased=True):.4f}")
         print(f"Test acc: {test_t.mean():.4f} +/- {test_t.std(unbiased=True):.4f}")
     print("Mean test per-class accuracy:")
-    print("  " + " | ".join(
-        f"{cls}: {mean:.4f} +/- {std:.4f}"
-        for cls, mean, std in zip(CLASSES, test_per_class_mean, test_per_class_std)
-    ))
+    print(
+        "  "
+        + " | ".join(
+            f"{cls}: {mean:.4f} +/- {std:.4f}"
+            for cls, mean, std in zip(CLASSES, test_per_class_mean, test_per_class_std)
+        )
+    )
     print("Mean test confusion matrix across seeds (rows=true, columns=predicted):")
     print("  " + " ".join(f"{cls:>10}" for cls in CLASSES))
     for cls, row in zip(CLASSES, test_matrix_mean):
         print(f"  {cls:>10} " + " ".join(f"{count:10.2f}" for count in row))
-    total_secs = sum(sum(h["seconds"] ) for h in histories)
+    total_secs = sum(sum(h["seconds"]) for h in histories)
     print(f"Total training time: {total_secs:.1f}s")
     run_info = {
         **config,
@@ -218,19 +233,50 @@ def run_experiment(
                 "test_acc": test,
                 "test_confusion_matrix": matrix.tolist(),
                 "test_per_class_accuracy": {
-                    cls: value.item()
-                    for cls, value in zip(CLASSES, per_class)
+                    cls: value.item() for cls, value in zip(CLASSES, per_class)
                 },
             }
             for seed, history, val, test, matrix, per_class in zip(
-                seeds, histories, val_accs, test_accs, test_matrices, test_per_class_accs
+                seeds,
+                histories,
+                val_accs,
+                test_accs,
+                test_matrices,
+                test_per_class_accs,
             )
         ],
     }
-    plot_results(histories, name, run_info=run_info)
+    output_dir = (
+        Path("output/classify") / f"{name}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+    )
+    output_dir.mkdir(parents=True, exist_ok=True)
+    plot_results(histories, output_dir / "plot.png")
+    (output_dir / "results.json").write_text(
+        json.dumps(run_info, indent=2, default=str)
+    )
+    torch.save(model, output_dir / "model.pt")
+    print(f"Saved results to: {output_dir}")
+
+    # Q2.4 Layer visualization
+    if isinstance(model, MLP):
+        visualize_model_weights(model, class_names=CLASSES if name == "LogisticRegression" else None)
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--view":
+        run_dir = Path(sys.argv[2])
+        ckpt = run_dir / "model.pt"
+        if not ckpt.is_file():
+            sys.exit(f"Model checkpoint not found: {ckpt}")
+        model = torch.load(ckpt, map_location="cpu", weights_only=False)
+        if type(model).__name__ != "MLP":
+            sys.exit(f"Layer visualization only supports MLP/LogisticRegression, got {type(model).__name__}")
+        visualize_model_weights(
+            model,
+            class_names=CLASSES if run_dir.name.startswith("LogisticRegression") else None,
+        )
+        sys.exit(0)
+
     MODELS = {"logreg", "mlp", "cnn"}
     selected = set(sys.argv[1:]) or MODELS
     if unknown := selected - MODELS:
@@ -247,7 +293,9 @@ if __name__ == "__main__":
         run_experiment(
             "LogisticRegression",
             lambda: MLP([3 * 64**2, 10]),
-            lambda m: torch.optim.SGD(m.parameters(), lr=0.001, momentum=0.5, weight_decay=0.1),
+            lambda m: torch.optim.SGD(
+                m.parameters(), lr=0.001, momentum=0.5, weight_decay=0.1
+            ),
             loaders,
             device,
         )
@@ -280,5 +328,7 @@ if __name__ == "__main__":
             epochs=100,
             seeds=(0,),
             patience=20,
-            make_scheduler=lambda opt: make_warmup_cosine_scheduler(opt, warmup_epochs=10, epochs=100),
+            make_scheduler=lambda opt: make_warmup_cosine_scheduler(
+                opt, warmup_epochs=10, epochs=100
+            ),
         )
