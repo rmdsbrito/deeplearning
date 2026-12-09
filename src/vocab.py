@@ -1,6 +1,7 @@
 import string
 import torch
 
+
 class Vocab:
     def __init__(self, data, min_freq=2): 
         # Initializes the vocabulary
@@ -54,7 +55,7 @@ class Vocab:
                 encoded_caption.append(self.word2idx["<unk>"])
         encoded_caption.append(self.word2idx["<eos>"])
 
-        return torch.tensor(encoded_caption, dtype=torch.long)
+        return encoded_caption
 
     def decode(self, caption_idxs): #Fixed decoding for the various tokens
         caption = []
@@ -110,13 +111,14 @@ def compute_text_stats(vocab, data):
 
 
 
-if __name__ == "__main__":
-    from data import load_coco_dominant10, caption_loaders
+if __name__ == "__main__": # meant for testing of the vocab class, encoder and decoder and statistics calculation
+    from data import caption_loaders, channel_stats
+    from load_data import load_coco_dominant10
 
-    # 1. Carregar os dados (sem transformar imagens, só precisas das legendas)
+    # Loading the data
     data = load_coco_dominant10()
 
-    # 2. Construir o vocabulário e testar encode -> decode
+    # Building the vocab and testing the encode -> decode protocol
     vocab = Vocab(data, min_freq=2)
     sample_caption = data["train"]["captions"][0][0]
     encoded = vocab.encode(sample_caption)
@@ -125,15 +127,16 @@ if __name__ == "__main__":
     print("Encoded :", encoded)
     print("Decoded :", decoded)
 
-    # 3. Imprimir estatísticas para o relatório (Q3.1)
+    # Printing statistics about the vocab and validation set
     stats = compute_text_stats(vocab, data)
     for k, v in stats.items():
         print(f"{k}: {v}")
 
-    # 4. Validar integração com o DataLoader e PadCollate
+    # Integrating with the DataLoader and PadCollate
+    img_mean, img_std = channel_stats(data["train"]["images"])
     train_loader, val_loader, test_loader = caption_loaders(
-        data, encode_fn=vocab.encode, pad_id=vocab.word2idx["<pad>"], batch_size=4
-    )
+        data, vocab.encode, vocab.word2idx["<pad>"], batch_size=64, mean=img_mean, std=img_std
+    )   
     images, captions = next(iter(train_loader))
-    print("Batch images shape  :", images.shape)    # Esperado: (4, 3, H, W)
-    print("Batch captions shape:", captions.shape)  # Esperado: (4, T_max_do_batch)
+    print("Batch images shape  :", images.shape)   
+    print("Batch captions shape:", captions.shape)
