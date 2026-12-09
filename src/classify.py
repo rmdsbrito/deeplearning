@@ -12,14 +12,12 @@ from data import SPLITS, channel_stats, image_loaders
 from load_data import CLASSES, load_coco_dominant10
 from metrics import accuracy, confusion_matrix, per_class_accuracy
 from train import count_parameters, get_device, set_seed, train
-from utils import make_warmup_cosine_scheduler, plot_results, visualize_model_weights
-
-# TODO:
-# save model parameters, to keep trained models and predict later again
-# safe stop, train later
-# compare with cosine scheduler
-# implement tqdm, with verbose=False
-# clip gradient test
+from utils import (
+    make_warmup_cosine_scheduler,
+    plot_results,
+    print_tables,
+    visualize_model_weights,
+)
 
 
 class MLP(nn.Module):
@@ -110,6 +108,7 @@ def run_experiment(
     make_scheduler=None,
     epochs=50,
     patience=10,
+    grad_clip=None,
     seeds=(64, 65, 66),
 ):
     """Train and evaluate a model configuration across one or more seeds."""
@@ -125,15 +124,16 @@ def run_experiment(
         set_seed(seed)
         model = make_model().to(device)
         if seed == seeds[0]:
+            num_params = count_parameters(model)
             print(model)
-            print(f"Parameters: {count_parameters(model)}")
+            print(f"Parameters: {num_params}")
         optimizer = make_optimizer(model)
         scheduler = make_scheduler(optimizer) if make_scheduler else None
         if seed == seeds[0]:
             config = {
                 "name": name,
                 "model": str(model),
-                "num_parameters": count_parameters(model),
+                "num_parameters": num_params,
                 "optimizer": type(optimizer).__name__,
                 "optimizer_params": optimizer.defaults,
                 "scheduler": type(scheduler).__name__ if scheduler else None,
@@ -153,9 +153,11 @@ def run_experiment(
             epochs,
             scheduler=scheduler,
             patience=patience,
+            grad_clip=grad_clip,
             device=device,
         )
-        best_val = history["val_score"][history["best_epoch"] - 1]
+        best_idx = history["best_epoch"] - 1
+        best_val = history["val_score"][best_idx]
         test_preds, test_labels = predict(model, test_loader)
         test_acc = accuracy(test_preds, test_labels)
         test_matrix = confusion_matrix(test_preds, test_labels)
@@ -164,24 +166,19 @@ def run_experiment(
             f"{name} seed {seed}: best epoch {history['best_epoch']}, "
             f"val acc {best_val:.4f}, test acc {test_acc:.4f}"
         )
-        print("Test per-class accuracy:")
-        print(
-            "  "
-            + " | ".join(
-                f"{cls}: {value:.4f}" for cls, value in zip(CLASSES, test_per_class)
-            )
-        )
-        print("Test confusion matrix (rows=true, columns=predicted):")
-        print("  " + " ".join(f"{cls:>10}" for cls in CLASSES))
-        for cls, row in zip(CLASSES, test_matrix):
-            print(f"  {cls:>10} " + " ".join(f"{int(count):10}" for count in row))
+        print_tables(CLASSES, test_per_class, test_matrix)
         histories.append(history)
         val_accs.append(best_val)
         test_accs.append(test_acc)
         test_matrices.append(test_matrix)
         test_per_class_accs.append(test_per_class)
 
-    val_t, test_t = torch.tensor(val_accs), torch.tensor(test_accs)
+    mean_std = lambda t: (
+        t.mean().item(),
+        t.std(unbiased=True).item() if len(seeds) > 1 else 0.0,
+    )
+    val_mean, val_std = mean_std(torch.tensor(val_accs))
+    test_mean, test_std = mean_std(torch.tensor(test_accs))
     test_matrix_mean = torch.stack(test_matrices).float().mean(dim=0)
     test_per_class_t = torch.stack(test_per_class_accs)
     test_per_class_mean = test_per_class_t.mean(dim=0)
@@ -191,28 +188,17 @@ def run_experiment(
         else torch.zeros_like(test_per_class_mean)
     )
     if len(seeds) > 1:
-        print(f"Val acc:  {val_t.mean():.4f} +/- {val_t.std(unbiased=True):.4f}")
-        print(f"Test acc: {test_t.mean():.4f} +/- {test_t.std(unbiased=True):.4f}")
-    print("Mean test per-class accuracy:")
-    print(
-        "  "
-        + " | ".join(
-            f"{cls}: {mean:.4f} +/- {std:.4f}"
-            for cls, mean, std in zip(CLASSES, test_per_class_mean, test_per_class_std)
-        )
-    )
-    print("Mean test confusion matrix across seeds (rows=true, columns=predicted):")
-    print("  " + " ".join(f"{cls:>10}" for cls in CLASSES))
-    for cls, row in zip(CLASSES, test_matrix_mean):
-        print(f"  {cls:>10} " + " ".join(f"{count:10.2f}" for count in row))
+        print(f"Val acc:  {val_mean:.4f} +/- {val_std:.4f}")
+        print(f"Test acc: {test_mean:.4f} +/- {test_std:.4f}")
+        print_tables(CLASSES, test_per_class_mean, test_matrix_mean, test_per_class_std)
     total_secs = sum(sum(h["seconds"]) for h in histories)
     print(f"Total training time: {total_secs:.1f}s")
     run_info = {
         **config,
-        "val_acc_mean": val_t.mean().item(),
-        "val_acc_std": val_t.std(unbiased=True).item() if len(seeds) > 1 else 0.0,
-        "test_acc_mean": test_t.mean().item(),
-        "test_acc_std": test_t.std(unbiased=True).item() if len(seeds) > 1 else 0.0,
+        "val_acc_mean": val_mean,
+        "val_acc_std": val_std,
+        "test_acc_mean": test_mean,
+        "test_acc_std": test_std,
         "test_confusion_matrix": {
             "classes": list(CLASSES),
             "rows_true_columns_predicted": test_matrix_mean.tolist(),
@@ -259,7 +245,53 @@ def run_experiment(
 
     # Q2.4 Layer visualization
     if isinstance(model, MLP):
-        visualize_model_weights(model, class_names=CLASSES if name == "LogisticRegression" else None)
+        visualize_model_weights(
+            model, class_names=CLASSES if name == "LogisticRegression" else None
+        )
+    return model
+
+
+EXPERIMENTS = {
+    "logreg": {
+        "name": "LogisticRegression",
+        "make_model": lambda: MLP([3 * 64**2, 10]),
+        "make_optimizer": lambda m: torch.optim.SGD(
+            m.parameters(), lr=0.001, momentum=0.5, weight_decay=0.1
+        ),
+        "make_scheduler": None,
+        "epochs": 50,
+        "patience": 10,
+        "seeds": (64, 65, 66),
+    },
+    "mlp": {
+        "name": "MLP",
+        "make_model": lambda: MLP(
+            [3 * 64**2, 256, 256, 10], activation=nn.ReLU, dropout=0.2
+        ),
+        "make_optimizer": lambda m: torch.optim.AdamW(
+            m.parameters(), lr=2e-5, weight_decay=1e-4
+        ),
+        "make_scheduler": lambda opt: torch.optim.lr_scheduler.StepLR(
+            opt, step_size=10, gamma=0.7
+        ),
+        "epochs": 100,
+        "patience": None,
+        "seeds": (64, 65, 66),
+    },
+    "cnn": {
+        "name": "CNN",
+        "make_model": lambda: CNN(dropout=0.1),
+        "make_optimizer": lambda m: torch.optim.AdamW(
+            m.parameters(), lr=1e-3, weight_decay=1e-4
+        ),
+        "make_scheduler": lambda opt: make_warmup_cosine_scheduler(
+            opt, warmup_epochs=10, epochs=100
+        ),
+        "epochs": 100,
+        "patience": 20,
+        "seeds": (64, 65, 66),
+    },
+}
 
 
 if __name__ == "__main__":
@@ -269,66 +301,24 @@ if __name__ == "__main__":
         if not ckpt.is_file():
             sys.exit(f"Model checkpoint not found: {ckpt}")
         model = torch.load(ckpt, map_location="cpu", weights_only=False)
-        if type(model).__name__ != "MLP":
-            sys.exit(f"Layer visualization only supports MLP/LogisticRegression, got {type(model).__name__}")
         visualize_model_weights(
             model,
-            class_names=CLASSES if run_dir.name.startswith("LogisticRegression") else None,
+            class_names=CLASSES
+            if run_dir.name.startswith("LogisticRegression")
+            else None,
         )
         sys.exit(0)
 
-    MODELS = {"logreg", "mlp", "cnn"}
-    selected = set(sys.argv[1:]) or MODELS
-    if unknown := selected - MODELS:
+    selected = set(sys.argv[1:]) or set(EXPERIMENTS)
+    if unknown := selected - set(EXPERIMENTS):
         raise ValueError(
-            f"Unknown experiment(s): {', '.join(sorted(unknown))}; choose from {', '.join(sorted(MODELS))}"
+            f"Unknown experiment(s): {', '.join(sorted(unknown))}; choose from {', '.join(sorted(EXPERIMENTS))}"
         )
 
     device = get_device()
     print(f"Device: {device}")
-    loaders = load_classification_data(batch_size=256, flip=False, device=device)
+    loaders = load_classification_data(batch_size=256, flip=True, device=device)
 
-    # 2.1 Linear baseline - Multinomial Logistic Regression (MLP with no hidden layers)
-    if "logreg" in selected:
-        run_experiment(
-            "LogisticRegression",
-            lambda: MLP([3 * 64**2, 10]),
-            lambda m: torch.optim.SGD(
-                m.parameters(), lr=0.001, momentum=0.5, weight_decay=0.1
-            ),
-            loaders,
-            device,
-        )
-
-    # 2.2 MLP
-    if "mlp" in selected:
-        run_experiment(
-            "MLP",
-            lambda: MLP([3 * 64**2, 256, 256, 10], activation=nn.ReLU, dropout=0.2),
-            lambda m: torch.optim.AdamW(m.parameters(), lr=2e-5, weight_decay=1e-4),
-            # lambda m: torch.optim.SGD(m.parameters(), lr=2.83e-3, momentum=0.5),
-            loaders,
-            device,
-            epochs=100,
-            patience=None,
-            # seeds=(0,),
-            make_scheduler=lambda opt: torch.optim.lr_scheduler.StepLR(
-                opt, step_size=10, gamma=0.7
-            ),
-        )
-
-    # 2.3 CNN
-    if "cnn" in selected:
-        run_experiment(
-            "CNN",
-            lambda: CNN(dropout=0.1),
-            lambda m: torch.optim.AdamW(m.parameters(), lr=1e-3, weight_decay=1e-4),
-            loaders,
-            device,
-            epochs=100,
-            seeds=(0,),
-            patience=20,
-            make_scheduler=lambda opt: make_warmup_cosine_scheduler(
-                opt, warmup_epochs=10, epochs=100
-            ),
-        )
+    for key in ("logreg", "mlp", "cnn"):
+        if key in selected:
+            run_experiment(**EXPERIMENTS[key], loaders=loaders, device=device)
