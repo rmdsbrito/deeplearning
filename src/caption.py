@@ -11,7 +11,7 @@ from torch import device, nn
 from metrics import bleu4, class_mention_accuracy, distinct_ngrams
 from load_data import CLASSES, load_coco_dominant10
 import os
-from caption_utils import save_run_results, get_pretrained_encoder
+from caption_utils import save_run_results, get_pretrained_encoder, evaluate_beam_search, plot_examples_grid
 
 class ImageCaptioner(nn.Module):
     def __init__(self, cnn_model, vocab_size, pad_id, bos_id, eos_id, embed_dim=128, hidden_dim=256, droupout=0.2, rnn_type='gru', freeze_encoder=False):
@@ -94,6 +94,65 @@ class ImageCaptioner(nn.Module):
             cur_token = next_token.unsqueeze(1)
 
         return torch.stack(generated, dim=1) # Stacking all token tensors
+
+    @torch.no_grad()
+    def beam_search(self, images, max_length=25, beam_width=3, length_norm=True, alpha=0.7):
+        def score_fn(log_prob, length):
+            eff_len = max(1, length - 1)  # não conta o <bos>
+            return log_prob / (eff_len ** alpha) if length_norm else log_prob
+
+        encoding = self.encoder(images)
+        results = []
+
+        for i in range(images.size(0)):
+            h0 = self.init_h(encoding[i:i+1]).unsqueeze(0)
+            c0 = self.init_c(encoding[i:i+1]).unsqueeze(0) if self.rnn_type == "lstm" else None
+
+            beams = [(0.0, [self.bos_id], h0, c0)]
+            completed = []
+
+            for _ in range(max_length):
+                if not beams:
+                    break
+
+                candidates = []
+                for log_prob, tokens, h, c in beams:
+                    cur_token = torch.tensor([[tokens[-1]]], dtype=torch.long, device=images.device)
+                    cur_emb = self.embedding(cur_token)
+                    if self.rnn_type == "gru":
+                        rnn_out, next_h = self.rnn(cur_emb, h)
+                        next_c = None
+                    else:
+                        rnn_out, (next_h, next_c) = self.rnn(cur_emb, (h, c))
+
+                    logits = self.fc_out(rnn_out.squeeze(1))
+                    log_probs = F.log_softmax(logits, dim=-1).squeeze(0)
+                    top_log_probs, top_ids = torch.topk(log_probs, beam_width) # returns the beam_width most probable tokens and their prob
+
+                    for lp, tok_id in zip(top_log_probs.tolist(), top_ids.tolist()): # lp to prob and tok_id to the token id
+                        candidates.append((log_prob + lp, tokens + [tok_id], next_h, next_c))
+                candidates.sort(key=lambda x: score_fn(x[0], len(x[1])), reverse=True)
+                new_beams = []
+                for candidate in candidates[:beam_width]:
+                    candidate_tokens = candidate[1] # token place in beams
+                    if candidate_tokens[-1] == self.eos_id:
+                        completed.append(candidate) # <eos>
+                    else:
+                        new_beams.append(candidate)
+                beams = new_beams
+
+            # Stops the generation
+            pool = completed if completed else beams # if no sentence got to <eos>
+            best_candidate = max(pool, key = lambda x: score_fn(x[0], len(x[1])))
+            best_tokens = best_candidate[1]
+            results.append(torch.tensor(best_tokens[1:], dtype=torch.long)) # removes <bos>
+
+        return results
+
+
+
+
+            
 
     def train(self, mode=True):
         super().train(mode)
@@ -232,6 +291,7 @@ def show_examples(hypotheses, raw_references, gold_labels, indices=range(10)):
         lines.append(block)
     return "\n".join(lines)
 
+
 # Models to run in the console: The first "" is the name to be inserted 
 MODELS = {
     "cnn_gru": {
@@ -309,6 +369,11 @@ if __name__ == "__main__":
     device = get_device()
     data, vocab, cap_loaders, img_loaders = load_captioning_data(batch_size=64, min_freq=2)
 
+    if "--beam" in sys.argv:
+            key = sys.argv[2] if len(sys.argv) > 2 else "cnn_gru"
+            evaluate_beam_search(key, MODELS[key], data, vocab, img_loaders, show_examples, device)
+            sys.exit(0)
+            
     # Model Selection
     selected = set(sys.argv[1:]) or set(MODELS.keys())
     for key, cfg in MODELS.items():

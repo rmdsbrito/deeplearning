@@ -2,12 +2,16 @@ import matplotlib.pyplot as plt
 from utils import plot_band
 import os
 import json
+import re
+import time
 import torch
 import torch.nn.functional as F
 from classify import EXPERIMENTS, load_classification_data
 from train import train, set_seed
-import re
 from load_data import load_coco_dominant10
+from metrics import bleu4, class_mention_accuracy, distinct_ngrams
+from vocab import tokenize
+
 
 
 def plot_examples_grid(key, out_dir="results", cols=2):
@@ -178,3 +182,40 @@ def plot_examples_grid(key, out_dir="results", cols=2):
     fig.savefig(save_path, dpi=250, bbox_inches="tight")
     plt.close(fig)
     print(f"Image grid stored in: {save_path}")
+
+@torch.no_grad()
+def evaluate_beam_search(key, cfg, data, vocab, img_loaders, show_examples_fn, device, seed=64):
+    _, _, test_img = img_loaders
+    raw_refs, gold_labels = data["test"]["captions"], data["test"]["labels"]
+    references = [[tokenize(ref) for ref in img_refs] for img_refs in raw_refs]
+
+    model = cfg["make_model"](vocab, seed, device).to(device)
+    model.load_state_dict(torch.load(os.path.join("results", key, f"model_seed{seed}.pt"), map_location=device, weights_only=True))
+    model.eval()
+
+    # Sanity check: Greedy vs B=1
+    greedy_hyps = [tokenize(vocab.decode(s)) for imgs, _ in test_img for s in model.generate(imgs.to(device), max_length=25)]
+    beam1_hyps = [tokenize(vocab.decode(s)) for imgs, _ in test_img for s in model.beam_search(imgs.to(device), max_length=25, beam_width=1, length_norm=False)]
+    print(f"[Sanity Check] Greedy vs B=1 idênticas: {sum(g == b for g, b in zip(greedy_hyps, beam1_hyps))}/{len(greedy_hyps)}")
+
+    summary = {}
+    for bw, lnorm in [(1, False), (3, False), (3, True), (5, False), (5, True)]:
+        t0 = time.time()
+        hyps = [tokenize(vocab.decode(s)) for imgs, _ in test_img for s in model.beam_search(imgs.to(device), max_length=25, beam_width=bw, length_norm=lnorm, alpha=0.7)]
+        elapsed = time.time() - t0
+        res = {
+            "bleu4": bleu4(hyps, references),
+            "class_mention": class_mention_accuracy(hyps, gold_labels),
+            "distinct_1": distinct_ngrams(hyps, 1),
+            "distinct_2": distinct_ngrams(hyps, 2),
+            "avg_len": round(sum(len(h) for h in hyps) / len(hyps), 2),
+            "time_sec": round(elapsed, 2),
+        }
+        label = f"B={bw}_norm={lnorm}"
+        summary[label] = res
+        print(f"[{label}] BLEU-4: {res['bleu4']:.2f} | Class: {res['class_mention']:.3f} | Dist-1/2: {res['distinct_1']}/{res['distinct_2']} | Len: {res['avg_len']} | Time: {res['time_sec']}s")
+        if bw == 5 and lnorm:
+            show_examples_fn(hyps, raw_refs, gold_labels)
+
+    with open(os.path.join("results", key, "beam_results.json"), "w") as f:
+        json.dump(summary, f, indent=2)
