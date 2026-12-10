@@ -4,7 +4,14 @@ from pathlib import Path
 
 import torch
 
-from classify import EXPERIMENTS, MLP, load_classification_data, predict, run_experiment
+from classify import (
+    CNN,
+    EXPERIMENTS,
+    MLP,
+    load_classification_data,
+    predict,
+    run_experiment,
+)
 from load_data import CLASSES
 from metrics import accuracy
 from train import get_device
@@ -69,20 +76,30 @@ def main():
 
     tasks = set(args.tasks) or {"viz", "shift", "perm"}
     device = get_device()
-    out_dir = Path("output/inductive_bias") / args.model
-    out_dir.mkdir(parents=True, exist_ok=True)
     loaders = load_classification_data(batch_size=256, flip=True, device=device)
-    exp = dict(EXPERIMENTS[args.model])
-    if args.seeds is not None:
-        exp["seeds"] = tuple(args.seeds)
 
     model = None
     if "shift" in tasks or ("viz" in tasks and args.model == "mlp"):
         if args.ckpt is not None:
             model = torch.load(args.ckpt, map_location=device, weights_only=False)
         elif "shift" in tasks or args.logreg_ckpt is None:
-            exp["name"] = f"{EXPERIMENTS[args.model]['name']}_baseline"
+            exp = dict(EXPERIMENTS[args.model])
+            if args.seeds is not None:
+                exp["seeds"] = tuple(args.seeds)
+            exp["name"] = f"{exp['name']}_baseline"
             model = run_experiment(**exp, loaders=loaders, device=device)
+
+    model_name = args.model
+    if isinstance(model, MLP):
+        model_name = "mlp"
+    elif isinstance(model, CNN):
+        model_name = "cnn"
+
+    out_dir = Path("output/inductive_bias") / model_name
+    out_dir.mkdir(parents=True, exist_ok=True)
+    exp = dict(EXPERIMENTS[model_name])
+    if args.seeds is not None:
+        exp["seeds"] = tuple(args.seeds)
 
     if "viz" in tasks:
         if args.logreg_ckpt is not None:
@@ -102,8 +119,8 @@ def main():
         shift_results = evaluate_shifts(model, loaders[2], args.shifts)
         plot_shifts(
             shift_results,
-            f"{args.model.upper()} accuracy under image shift",
-            out_dir / "shift_accuracy.png",
+            f"{model_name.upper()} accuracy under image shift",
+            out_dir / f"{model_name}_shift.png",
         )
         (out_dir / "shift_results.json").write_text(json.dumps(shift_results, indent=2))
 
@@ -116,7 +133,7 @@ def main():
             loader.dataset.images = permute_pixels(
                 loader.dataset.images, perm.to(loader.dataset.images.device)
             )
-        exp["name"] = f"{EXPERIMENTS[args.model]['name']}_permuted"
+        exp["name"] = f"{exp['name']}_permuted"
         run_experiment(**exp, loaders=loaders, device=device)
 
 
