@@ -69,19 +69,30 @@ def make_warmup_cosine_scheduler(optimizer, warmup_epochs=5, epochs=50):
     )
 
 
-def visualize_model_weights(model, class_names=None, max_items=10, cols=5):
+def visualize_model_weights(
+    model, class_names=None, max_items=10, cols=5, save_path=None
+):
     """Plot the first linear layer's weights as 64x64 RGB images (0.5 = neutral gray)."""
     layer = next((m for m in model.modules() if isinstance(m, nn.Linear)), None)
     if layer is None or layer.in_features != 3 * 64 * 64:
         raise ValueError("First nn.Linear layer must have 3*64*64 input features.")
 
-    weights = layer.weight[10:30].detach().cpu().float().view(-1, 3, 64, 64).permute(0, 2, 3, 1)
+    weights = (
+        layer.weight[:max_items]
+        .detach()
+        .cpu()
+        .float()
+        .view(-1, 3, 64, 64)
+        .permute(0, 2, 3, 1)
+    )
     max_abs = weights.abs().max().clamp(min=1e-12)
     imgs = (0.5 + 0.5 * (weights / max_abs)).clamp(0.0, 1.0)
 
     cols = max(1, min(cols, len(imgs)))
     rows = math.ceil(len(imgs) / cols)
-    fig, axes = plt.subplots(rows, cols, figsize=(cols * 2.4, rows * 2.4), squeeze=False)
+    fig, axes = plt.subplots(
+        rows, cols, figsize=(cols * 2.4, rows * 2.4), squeeze=False
+    )
     for idx, ax in enumerate(axes.flat):
         if idx < len(imgs):
             ax.imshow(imgs[idx], interpolation="nearest")
@@ -90,6 +101,42 @@ def visualize_model_weights(model, class_names=None, max_items=10, cols=5):
         ax.set_yticks(())
         ax.set_frame_on(idx < len(imgs))
 
-    fig.suptitle("Class Templates (0.5 = neutral gray)" if class_names else "Layer 0 Weights (0.5 = neutral gray)")
+    fig.suptitle(
+        "Class Templates (0.5 = neutral gray)"
+        if class_names
+        else "Layer 0 Weights (0.5 = neutral gray)"
+    )
     fig.tight_layout()
+    if save_path is not None:
+        fig.savefig(save_path, dpi=300, bbox_inches="tight")
     plt.show()
+
+
+def print_tables(classes, per_class, matrix, stds=None):
+    prefix = "Mean test" if stds is not None else "Test"
+    print(f"{prefix} per-class accuracy:")
+    if stds is None:
+        items = (f"{c}: {v:.4f}" for c, v in zip(classes, per_class))
+        fmt = lambda x: f"{int(x):10}"
+    else:
+        items = (
+            f"{c}: {m:.4f} +/- {s:.4f}" for c, m, s in zip(classes, per_class, stds)
+        )
+        fmt = lambda x: f"{x:10.2f}"
+    print("  " + " | ".join(items))
+    print(f"{prefix} confusion matrix (rows=true, columns=predicted):")
+    print("  " + " ".join(f"{c:>10}" for c in classes))
+    for cls, row in zip(classes, matrix):
+        print(f"  {cls:>10} " + " ".join(fmt(x) for x in row))
+
+
+def plot_shifts(shift_results, title, save_path):
+    fig, ax = plt.subplots(figsize=(6, 4))
+    ax.plot(list(shift_results.keys()), list(shift_results.values()), marker="o")
+    ax.set_xlabel("Shift (pixels, right & down)")
+    ax.set_ylabel("Test accuracy")
+    ax.set_title(title)
+    ax.grid(True, alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(save_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
