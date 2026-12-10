@@ -11,7 +11,7 @@ from torch import device, nn
 from metrics import bleu4, class_mention_accuracy, distinct_ngrams
 from load_data import CLASSES, load_coco_dominant10
 import os
-from caption_utils import save_run_results
+from caption_utils import save_run_results, get_pretrained_encoder
 
 class ImageCaptioner(nn.Module):
     def __init__(self, cnn_model, vocab_size, pad_id, bos_id, eos_id, embed_dim=128, hidden_dim=256, droupout=0.2, rnn_type='gru', freeze_encoder=False):
@@ -232,35 +232,80 @@ def show_examples(hypotheses, raw_references, gold_labels, indices=range(10)):
         lines.append(block)
     return "\n".join(lines)
 
-def load_pretrained_encoder(encoder, ckpt_path):
-    encoder.load_state_dict(torch.load(ckpt_path, map_location="cpu", weights_only=True))
-    return encoder
-
+# Models to run in the console: The first "" is the name to be inserted 
 MODELS = {
-    "cnn_gru":{
-        "name": "CNN + GRU",
-        "make_model": lambda vocab: ImageCaptioner(CNN(dropout=0.1), len(vocab),
-                                                vocab.word2idx["<pad>"], vocab.word2idx["<bos>"], vocab.word2idx["<eos>"], rnn_type = "gru"),
-                                                    
+    "cnn_gru": {
+        "name": "CNN + GRU (Joint)",
+        "make_model": lambda vocab, seed, device: ImageCaptioner(
+            CNN(dropout=0.1), len(vocab),
+            vocab.word2idx["<pad>"], vocab.word2idx["<bos>"], vocab.word2idx["<eos>"],
+            rnn_type="gru",
+        ),
         "make_optimizer": lambda m: torch.optim.AdamW(m.parameters(), lr=1e-3, weight_decay=1e-4),
         "epochs": 25,
         "patience": 5,
-        "seeds": (64,),
+        "seeds": (64, 65, 66),
     },
-    "cnn_lstm":{
-        "name": "CNN + LSTM",
-        "make_model": lambda vocab: ImageCaptioner(CNN(dropout=0.1), len(vocab),
-                                                vocab.word2idx["<pad>"], vocab.word2idx["<bos>"], vocab.word2idx["<eos>"], rnn_type = "lstm"),
-                                                    
+    "cnn_lstm": {
+        "name": "CNN + LSTM (Joint)",
+        "make_model": lambda vocab, seed, device: ImageCaptioner(
+            CNN(dropout=0.1), len(vocab),
+            vocab.word2idx["<pad>"], vocab.word2idx["<bos>"], vocab.word2idx["<eos>"],
+            rnn_type="lstm",
+        ),
         "make_optimizer": lambda m: torch.optim.AdamW(m.parameters(), lr=1e-3, weight_decay=1e-4),
         "epochs": 25,
         "patience": 5,
-        "seeds": (64,),
-    }
+        "seeds": (64, 65, 66),
+    },
+    "mlp_gru": {
+        "name": "MLP + GRU (Joint)",
+        "make_model": lambda vocab, seed, device: ImageCaptioner(
+            MLP([3 * 64**2, 256, 256, 10], activation=nn.ReLU, dropout=0.2), len(vocab),
+            vocab.word2idx["<pad>"], vocab.word2idx["<bos>"], vocab.word2idx["<eos>"],
+            rnn_type="gru",
+        ),
+        "make_optimizer": lambda m: torch.optim.AdamW(m.parameters(), lr=1e-3, weight_decay=1e-4),
+        "epochs": 25,
+        "patience": 5,
+        "seeds": (64, 65, 66),
+    },
+    "mlp_gru_frozen": {
+        "name": "MLP + GRU (Frozen Pretrained)",
+        "make_model": lambda vocab, seed, device: ImageCaptioner(
+            get_pretrained_encoder("mlp", seed, device), len(vocab),
+            vocab.word2idx["<pad>"], vocab.word2idx["<bos>"], vocab.word2idx["<eos>"],
+            rnn_type="gru", freeze_encoder=True,
+        ),
+        "make_optimizer": lambda m: torch.optim.AdamW(
+            filter(lambda p: p.requires_grad, m.parameters()), lr=1e-3, weight_decay=1e-4
+        ),
+        "epochs": 25,
+        "patience": 5,
+        "seeds": (64, 65, 66),
+    },
+    "cnn_gru_frozen": {
+        "name": "CNN + GRU (Frozen Pretrained)",
+        "make_model": lambda vocab, seed, device: ImageCaptioner(
+            get_pretrained_encoder("cnn", seed, device), len(vocab),
+            vocab.word2idx["<pad>"], vocab.word2idx["<bos>"], vocab.word2idx["<eos>"],
+            rnn_type="gru", freeze_encoder=True,
+        ),
+        "make_optimizer": lambda m: torch.optim.AdamW(
+            filter(lambda p: p.requires_grad, m.parameters()), lr=1e-3, weight_decay=1e-4
+        ),
+        "epochs": 25,
+        "patience": 5,
+        "seeds": (64, 65, 66),
+    },
 }
 
-
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--plot": # Run with python src/caption.py --plot cnn_gru
+        from caption_utils import plot_examples_grid
+        plot_examples_grid(sys.argv[2])
+        sys.exit(0)
+
     device = get_device()
     data, vocab, cap_loaders, img_loaders = load_captioning_data(batch_size=64, min_freq=2)
 
@@ -278,7 +323,7 @@ if __name__ == "__main__":
         # Configuration of the chosen model
         for seed in cfg["seeds"]:
             set_seed(seed)
-            model = cfg["make_model"](vocab)
+            model = cfg["make_model"](vocab, seed, device)
             optimizer = cfg["make_optimizer"](model)
 
             #Training, Validation and Testing
