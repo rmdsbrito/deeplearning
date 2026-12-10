@@ -1,4 +1,7 @@
 import torch
+import torch.nn.functional as F
+import math
+import sys
 
 from vocab import Vocab, tokenize, compute_text_stats
 from classify import CNN, load_classification_data
@@ -6,6 +9,7 @@ from data import caption_loaders, image_loaders, channel_stats
 from train import train, get_device, set_seed
 from torch import device, nn 
 from metrics import bleu4, class_mention_accuracy, distinct_ngrams
+from load_data import CLASSES, load_coco_dominant10
 
 class ImageCaptioner(nn.Module):
     def __init__(self, cnn_model, vocab_size, pad_id, bos_id, eos_id, embed_dim=128, hidden_dim=256, droupout=0.2, rnn_type='gru'):
@@ -87,28 +91,33 @@ def caption_evaluation(model, cap_loader, img_loader, raw_references, gold_label
     model.eval()
     pad_id = vocab.word2idx["<pad>"]
 
-    # 1. Perplexidade (sobre cap_loader com teacher forcing)
+    # Perplexity calculation
     total_loss = 0.0
     total_tokens = 0
     for images, captions in cap_loader:
         images, captions = images.to(device), captions.to(device)
         logits = model(images, captions)          # (B, T-1, V)
         targets = captions[:, 1:]                 # (B, T-1)
-        # Calcula F.cross_entropy(..., ignore_index=pad_id, reduction="sum")
-        # Soma ao total_loss e soma (targets != pad_id).sum().item() ao total_tokens
-        ...
+        loss = F.cross_entropy(
+            logits.reshape(-1, logits.size(-1)),
+            targets.reshape(-1),
+            ignore_index=pad_id,
+            reduction="sum",
+        )
+        total_loss += loss.item
+        total_tokens += (targets != pad_id).sum().item() # Sums the n of tokens, NOT the values(hence item())
+
     ppl = math.exp(total_loss / total_tokens)
 
-    # 2. Geração de legendas (sobre img_loader, 1 por imagem)
+    # Generation of the captions
     hypotheses = []
     for images, _ in img_loader:
         images = images.to(device)
-        pred_ids = model.generate(images, max_length=max_length)  # (B, gen_len)
-        # Converte cada linha de pred_ids em tokens: tokenize(vocab.decode(seq))
-        # Adiciona cada lista de tokens a `hypotheses`
-        ...
+        pred_sentences = model.generate(images, max_length=max_length)  # (B, gen_len)
+        for sentence in pred_sentences:
+            hypotheses.append(tokenize(vocab.decode(pred_sentences))) # Assures the words are known
 
-    # 3. Tokenizar as 5 referências por imagem e chamar as métricas do metrics.py
+    # Tokenizing the five reference sentences and computing the metrics
     references = [[tokenize(ref) for ref in img_refs] for img_refs in raw_references]
     b4 = bleu4(hypotheses, references)
     cma = class_mention_accuracy(hypotheses, gold_labels)
@@ -121,16 +130,90 @@ def caption_evaluation(model, cap_loader, img_loader, raw_references, gold_label
         "class_mention": cma,
         "distinct_1": d1,
         "distinct_2": d2,
-        "hypotheses": hypotheses,  # útil para imprimires exemplos no final!
+        "hypotheses": hypotheses, 
     }
 
-def training():
-    # Training loop for the image captioning model
+def load_captioning_data(batch_size=64, min_freq=2):
+    # Loading the dataset
+    data = load_coco_dominant10()
+    # Calculating the mean and std of the dataset
+    mean, std = channel_stats(data["train"]["images"])
 
-def validation():
-    # Validation loop for the image captioning model
+    # Building the vocabulary with the training datasets
+    vocab = Vocab(data["train"]["captions"], min_freq=min_freq)
 
-def testing():
+    # Building the caption and image datasets
+    cap_loaders = caption_loaders(data, vocab.encode, vocab.word2idx["<pad>"], batch_size, mean=mean, std=std, flip=False)
+    img_loaders = image_loaders(data, batch_size, mean, std, flip=False)
 
+    return data, vocab, cap_loaders, img_loaders
+
+def run_caption_experiment(name, model, optimizer, data, vocab, cap_loaders, img_loaders,
+                           epochs=20, patience=5, grad_clip=1.0, device=None):
+    device = device or get_device()
+    train_cap, val_cap, test_cap = cap_loaders
+    _, val_img, test_img = img_loaders
+    pad_id = vocab.word2idx["<pad>"]
+
+    # Defining loss_fn necessary for the train() function
+    def loss_fn(model, batch):
+        images, captions = batch
+        logits = model(images, captions)          
+        targets = captions[:, 1:]             
+        return F.cross_entropy(
+            logits.reshape(-1, logits.size(-1)),
+            targets.reshape(-1),
+            ignore_index=pad_id,
+        )
+
+    # Measures BLEU4 on the validation set
+    def val_score_fn(model):
+        metrics = caption_evaluation(
+            model, val_cap, val_img,
+            data["val"]["captions"], data["val"]["labels"],
+            vocab, device,
+        )
+        return metrics["bleu4"]
+    
+    # Training the model
+    history = train(
+        model, optimizer, loss_fn, train_cap, val_score_fn,
+        epochs=epochs, patience=patience, grad_clip=grad_clip, device=device
+    )
+
+    # Evaluating the model on the test set
+    test_metrics = caption_evaluation(
+        model, test_cap, test_img,
+        data["test"]["captions"], data["test"]["labels"],
+        vocab, device
+    )
+    print(f"[{name}] Test PPL: {test_metrics['perplexity']:.2f} | "
+          f"BLEU-4: {test_metrics['bleu4']:.2f} | "
+          f"Class Mention: {test_metrics['class_mention']:.3f} | "
+          f"Distinct-1/2: {test_metrics['distinct_1']} / {test_metrics['distinct_2']}")
+    
+    return history, test_metrics   
+
+def show_examples(hypotheses, raw_references, gold_labels, indices=range(5)):
+    for i in indices:
+        class_name = CLASSES[gold_labels[i]]
+        pred_str = " ".join(hypotheses[i])
+        print(f"\n--- Exemplo {i} (Classe real: {class_name}) ---")
+        print(f"Gerada : {pred_str}")
+        print(f"Ref 1  : {raw_references[i][0]}")
+        print(f"Ref 2  : {raw_references[i][1]}") 
 
 if __name__ == "__main__":
+    set_seed(42)
+    device = get_device()
+    data, vocab, cap_loaders, img_loaders = load_captioning_data(batch_size=64, min_freq=2)
+
+    selected = set(sys.argv[1:])
+    if "CNN" == selected:
+        model = load_model ????
+
+
+    ImageCaptioner(cnn, len(vocab), vocab.word2idx["<pad>"], vocab.word2idx["<bos>"], vocab.word2idx["<eos>"], rnn_type=...)
+    names = {"CNN", "pre_CNN"}
+    run_caption_experiment(name, model, optimizer, data, vocab, cap_loaders, img_loaders,
+                           epochs=20, patience=5, grad_clip=1.0, device=None)
