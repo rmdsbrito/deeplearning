@@ -15,14 +15,14 @@ class Vocab:
         for token in special_tokens:
             self.vocab_fill_empty(token, freq=1)
 
-        self.build_vocab(data["train"]["captions"], min_freq=min_freq)
+        self.build_vocab(data, min_freq=min_freq)
         
     def build_vocab(self, data, min_freq=2):
         # Builds the vocabulary from the data
 
         words = {}
         freqs = {}
-        for image_captions in data:
+        for image_captions in data["train"]["captions"]:
             for sentence in image_captions:
                 for word in tokenize(sentence):
                     if word not in words:
