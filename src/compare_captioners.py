@@ -39,7 +39,8 @@ def load_run(path):
     if "runs" in d:                                  # transformer_caption.py
         histories = [r["history"] for r in d["runs"]]
         tests = [r["test"] for r in d["runs"]]
-        name = f"{d['config']['name']} ({d['config']['mode']})"
+        mode = d["config"]["mode"]
+        name = d["config"]["name"] + (f" ({mode})" if mode in ("cross", "prefix") else "")
         params = d["trainable_parameters"]
         kind = "transformer"
     else:                                            # caption.py (Part 3)
@@ -50,7 +51,7 @@ def load_run(path):
         kind = "rnn"
     best_val = [h["val_score"][h["best_epoch"] - 1] for h in histories]
     return {
-        "name": name, "kind": kind, "params": params, "histories": histories,
+        "name": name, "kind": kind, "bpe": d.get("perplexity_unit") == "gpt2-bpe-token", "params": params, "histories": histories,
         "val_bleu4": mean_std(best_val),
         "test": {m: mean_std([t[m] for t in tests]) for m in METRICS},
         "sec_per_epoch": mean_std([sum(h["seconds"]) / len(h["seconds"]) for h in histories]),
@@ -66,28 +67,30 @@ def fmt(ms, digits=2):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--rnn", nargs="+", required=True, help="Part 3 result dirs or results.json")
-    p.add_argument("--transformer", nargs="+", required=True, help="Part 4.1 run dirs")
+    p.add_argument("--rnn", nargs="+", default=[], help="Part 3 result dirs or results.json")
+    p.add_argument("--transformer", nargs="+", required=True,
+                   help="Part 4.1 / 4.2 run dirs or results.json")
     p.add_argument("--plot", default=None, help="save the validation BLEU-4 curves here")
     p.add_argument("--latex", default=None, help="save the table as LaTeX (.tex) here")
     args = p.parse_args()
 
     rnns = [load_run(r) for r in args.rnn]
     transformers = [load_run(t) for t in args.transformer]
-    best_rnn = max(rnns, key=lambda r: r["val_bleu4"][0])
-    print("Validation BLEU-4 of the RNN captioners (used to pick the best one):")
-    for r in rnns:
-        mark = "  <- best" if r is best_rnn else ""
-        print(f"  {r['name']:<35} {fmt(r['val_bleu4'])}{mark}")
-
-    rows = [best_rnn] + transformers
+    rows = list(transformers)
+    if rnns:
+        best_rnn = max(rnns, key=lambda r: r["val_bleu4"][0])
+        print("Validation BLEU-4 of the RNN captioners (used to pick the best one):")
+        for r in rnns:
+            mark = "  <- best" if r is best_rnn else ""
+            print(f"  {r['name']:<35} {fmt(r['val_bleu4'])}{mark}")
+        rows = [best_rnn] + rows
 
     # terminal table: one row per metric, one column per model (easy to read side by side)
     lines = [
         ("Parameters", lambda r: f"{r['params'] / 1e6:.2f}M"),
         ("Val BLEU-4", lambda r: fmt(r["val_bleu4"])),
         ("Test BLEU-4", lambda r: fmt(r["test"]["bleu4"])),
-        ("Test perplexity", lambda r: fmt(r["test"]["perplexity"])),
+        ("Test perplexity", lambda r: fmt(r["test"]["perplexity"]) + ("*" if r["bpe"] else "")),
         ("Class mention", lambda r: fmt(r["test"]["class_mention"], 3)),
         ("Distinct-1", lambda r: fmt(r["test"]["distinct_1"], 0)),
         ("Distinct-2", lambda r: fmt(r["test"]["distinct_2"], 0)),
@@ -106,10 +109,12 @@ def main():
     print(sep)
     print(f"mean ± sample std over {rows[0]['n_seeds']} seeds; test metrics with greedy decoding; "
           "s/epoch includes the per-epoch validation")
+    if any(r["bpe"] for r in rows):
+        print("* perplexity per GPT-2 BPE token: not comparable with the word-level perplexities")
 
     if args.plot:
         fig, ax = plt.subplots(figsize=(6, 4))
-        for r, color in zip(rows, ["tab:blue", "tab:red", "tab:green", "tab:purple"]):
+        for r, color in zip(rows, ["tab:blue", "tab:red", "tab:green", "tab:purple", "tab:orange", "tab:brown"]):
             for i, h in enumerate(r["histories"]):
                 ax.plot(range(1, len(h["val_score"]) + 1), h["val_score"], color=color,
                         alpha=1.0 if i == 0 else 0.35, label=r["name"] if i == 0 else None)
