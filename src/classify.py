@@ -12,12 +12,7 @@ from data import SPLITS, channel_stats, image_loaders
 from load_data import CLASSES, load_coco_dominant10
 from metrics import accuracy, confusion_matrix, per_class_accuracy
 from train import count_parameters, get_device, set_seed, train
-from utils import (
-    make_warmup_cosine_scheduler,
-    plot_results,
-    print_tables,
-    visualize_model_weights,
-)
+from utils import make_warmup_cosine_scheduler, plot_results, print_tables
 
 
 class MLP(nn.Module):
@@ -315,20 +310,6 @@ EXPERIMENTS = {
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--view":
-        run_dir = Path(sys.argv[2])
-        ckpt = run_dir / "model.pt"
-        if not ckpt.is_file():
-            sys.exit(f"Model checkpoint not found: {ckpt}")
-        model = torch.load(ckpt, map_location="cpu", weights_only=False)
-        visualize_model_weights(
-            model,
-            class_names=CLASSES
-            if run_dir.name.startswith("LogisticRegression")
-            else None,
-        )
-        sys.exit(0)
-
     selected = set(sys.argv[1:]) or set(EXPERIMENTS)
     if unknown := selected - set(EXPERIMENTS):
         raise ValueError(

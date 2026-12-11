@@ -1,5 +1,27 @@
 # Deep Learning Project
 
+## Part 2: Image Classification and Inductive Bias (`src/classify.py`, `src/inductive_bias.py`)
+
+Logistic regression, MLP and CNN classifiers trained on the 10-class COCO subset across 3 seeds (`64`, `65`, `66`), followed by experiments on the models' inductive biases using shifted and pixel-permuted images.
+
+Run from `src/`:
+
+```bash
+python classify.py                               # Train & evaluate all 3 models (3 seeds each)
+python classify.py mlp                           # Train specific model(s): logreg, mlp, cnn
+
+python inductive_bias.py                         # MLP: weight viz, shift robustness and pixel permutation
+python inductive_bias.py viz --ckpt output/classify/<mlp-run>/model.pt         # Save MLP first-layer weights
+python inductive_bias.py viz --logreg-ckpt output/classify/<logreg-run>/model.pt  # Save class templates
+python inductive_bias.py shift --model cnn       # CNN accuracy under shifts
+python inductive_bias.py perm --model cnn        # Retrain CNN on a fixed pixel permutation
+python inductive_bias.py shift --ckpt output/classify/<cnn-run>/model.pt --shifts 0 2 4 8 16
+```
+
+Each `classify.py` run writes `output/classify/<name>_<timestamp>/` with `results.json`, `plot.png` and `model.pt`. `inductive_bias.py` writes figures and `shift_results.json` to `output/inductive_bias/<model>/`. Run `python inductive_bias.py --help` to list all options.
+
+---
+
 ## Part 3: Image Captioning with an RNN Decoder (`src/caption.py`)
 
 CNN or MLP image encoders paired with a GRU or LSTM decoder trained across 3 seeds (`64`, `65`, `66`), plus beam search evaluation ($B \in \{1, 3, 5\}$) and qualitative grid plotting.
