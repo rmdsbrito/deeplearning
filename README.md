@@ -1,7 +1,7 @@
 # deeplearning
 Deep Learning Project
 
-## Part 4.1 — Transformer captioner (`src/transformer_caption.py`)
+## Part 4.1 — Transformer Captioner (`src/transformer_caption.py`)
 
 CNN encoder plus a small GPT-2-style Transformer decoder written by hand.
 A `--mode prefix` variant prepends the visual tokens to the caption instead of using
@@ -21,7 +21,7 @@ Each run writes `output/transformer/<name>_<mode>_<timestamp>/` with `results.js
 , `curves.png`, `examples.txt`, `attention.png` and `model.pt`.
 `python transformer_caption.py --help` lists all hyperparameters.
 
-## Part 4.2 — Pretrained models
+## Part 4.2 — Pretrained Models
 
 Needs `pip install transformers` and internet access (weights from torchvision / Hugging Face).
 Frozen encoder features are computed once and cached in `data/features_<encoder>.pt`.
