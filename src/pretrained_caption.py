@@ -1,37 +1,3 @@
-"""Q4.2 (bonus): captioning with pretrained models.
-
-Three systems, so that the effect of a pretrained *encoder* and of a pretrained *decoder* can be
-separated (the from-scratch baseline is the Q4.1 Transformer: CNN trained from scratch + Transformer
-decoder trained from scratch):
-
-  --system resnet   ImageNet ResNet-18 (torchvision), frozen  -> 7x7 grid of 512-d features
-                    + the Q4.1 Transformer decoder (from scratch, cross-attention to the grid)
-  --system clip     CLIP ViT-B/32 image encoder (Hugging Face), frozen -> 7x7 grid of 768-d patch
-                    tokens + the same Q4.1 Transformer decoder (from scratch)
-  --system gpt2     CLIP ViT-B/32 image embedding (512-d), frozen -> MLP mapping network -> prefix of
-                    10 GPT-2 embeddings -> pretrained GPT-2 (124M) fine-tuned (or frozen with
-                    --freeze-gpt2), as in ClipCap (Mokady et al., 2021)
-
-The encoders are frozen, so their features are computed once (64x64 images upsampled to 224x224,
-with each model's own normalization) and cached in data/features_<encoder>.pt; the caption models
-are then trained on the cached features, with the same protocol as Q4.1 (AdamW, warm-up + cosine,
-gradient clipping, early stopping on validation BLEU-4 with greedy decoding, seeds 64/65/66).
-Captions are always evaluated with our own tokenizer (vocab.tokenize), so BLEU-4, class mention
-and distinct-n are comparable across all systems. The perplexity of the gpt2 system is per GPT-2
-BPE token, so it is NOT comparable with the word-level perplexity of the other systems.
-
-Usage (from src/; needs a GPU and internet access to download the pretrained weights):
-    pip install transformers
-    python pretrained_caption.py --system resnet
-    python pretrained_caption.py --system clip
-    python pretrained_caption.py --system gpt2
-    python pretrained_caption.py --system gpt2 --freeze-gpt2 --name GPT2frozen
-
-Outputs: output/pretrained/<name>_<timestamp>/ with results.json (same format as
-transformer_caption.py, so compare_captioners.py can read it), curves.png, examples.txt,
-test_captions.json and, for resnet/clip, attention.png.
-"""
-
 import argparse
 import json
 import math
@@ -57,8 +23,6 @@ IMAGENET_MEAN, IMAGENET_STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
 CLIP_MEAN, CLIP_STD = (0.48145466, 0.4578275, 0.40821073), (0.26862954, 0.26130258, 0.27577711)
 CLIP_NAME = "openai/clip-vit-base-patch32"
 
-
-# ============================================================================ frozen encoders
 def preprocess(images_uint8, mean, std, size=224):
     """uint8 (B, 3, 64, 64) -> float (B, 3, size, size), upsampled and normalized."""
     x = images_uint8.float() / 255.0
@@ -66,7 +30,6 @@ def preprocess(images_uint8, mean, std, size=224):
     mean = torch.tensor(mean, device=x.device).view(1, 3, 1, 1)
     std = torch.tensor(std, device=x.device).view(1, 3, 1, 1)
     return (x - mean) / std
-
 
 def build_encoder(name, pretrained=True):
     """Return (forward_fn, n_params). forward_fn(uint8 images on device) -> (grid (B,49,C), pooled (B,D))."""
@@ -94,7 +57,6 @@ def build_encoder(name, pretrained=True):
             return out.last_hidden_state[:, 1:], out.image_embeds  # 49 patch tokens, CLIP embedding
         return net, forward, sum(p.numel() for p in net.parameters())
     raise ValueError(name)
-
 
 @torch.no_grad()
 def extract_features(name, data, device, pretrained=True, batch_size=128):
@@ -126,8 +88,6 @@ def extract_features(name, data, device, pretrained=True, batch_size=128):
         torch.cuda.empty_cache()
     return feats
 
-
-# ============================================================================ datasets
 class FeatureCaptionDataset(Dataset):
     """One item per (image, caption) pair: (features of the image, encoded caption)."""
 
@@ -143,7 +103,6 @@ class FeatureCaptionDataset(Dataset):
         i, caption = self.pairs[p]
         return self.features[i].float(), caption
 
-
 class FeatureImageDataset(Dataset):
     """One item per image: (features, label), in dataset order (used for generation)."""
 
@@ -156,13 +115,11 @@ class FeatureImageDataset(Dataset):
     def __getitem__(self, i):
         return self.features[i].float(), self.labels[i]
 
-
 def pad_collate(pad_id):
     def collate(batch):
         feats, caps = zip(*batch)
         return torch.stack(feats), pad_sequence(caps, batch_first=True, padding_value=pad_id)
     return collate
-
 
 def feature_loaders(data, feats, key, encode, pad_id, batch_size):
     cap, img = [], []
@@ -175,8 +132,6 @@ def feature_loaders(data, feats, key, encode, pad_id, batch_size):
                               batch_size=batch_size, shuffle=False))
     return cap, img
 
-
-# ============================================================================ models
 class FeatureGridEncoder(nn.Module):
     """Replaces CNNGridEncoder: projects cached (frozen) grid features to visual tokens."""
 
@@ -191,7 +146,6 @@ class FeatureGridEncoder(nn.Module):
     def forward(self, feats):                      # (B, 49, feat_dim)
         return self.norm(self.proj(feats) + self.pos)
 
-
 def make_transformer_on_features(vocab, feat_dim, cfg):
     model = tc.TransformerCaptioner(
         len(vocab), vocab.word2idx["<pad>"], vocab.word2idx["<bos>"], vocab.word2idx["<eos>"],
@@ -199,7 +153,6 @@ def make_transformer_on_features(vocab, feat_dim, cfg):
         d_ff=cfg["d_ff"], dropout=cfg["dropout"], mode="cross")
     model.encoder = FeatureGridEncoder(feat_dim, cfg["d_model"])   # drop the CNN
     return model
-
 
 class ClipCapGPT2(nn.Module):
     """CLIP embedding -> MLP -> prefix of `prefix_len` GPT-2 token embeddings -> GPT-2."""
@@ -258,8 +211,6 @@ class ClipCapGPT2(nn.Module):
         ids = torch.stack(generated, 1).tolist()
         return [row[:row.index(eos_id)] if eos_id in row else row for row in ids]
 
-
-# ============================================================================ GPT-2 data / eval
 class GPT2CaptionDataset(Dataset):
     def __init__(self, clip_emb, captions, tokenizer, max_tokens=40):
         eos = tokenizer.eos_token_id
@@ -274,12 +225,10 @@ class GPT2CaptionDataset(Dataset):
         i, ids = self.pairs[p]
         return self.clip_emb[i], ids
 
-
 def gpt2_collate(batch):
     emb, ids = zip(*batch)
     mask = pad_sequence([torch.ones(len(t), dtype=torch.long) for t in ids], batch_first=True)
     return torch.stack(emb), pad_sequence(ids, batch_first=True, padding_value=0), mask
-
 
 def gpt2_loaders(data, feats, tokenizer, batch_size):
     cap, img = [], []
@@ -292,14 +241,12 @@ def gpt2_loaders(data, feats, tokenizer, batch_size):
                               batch_size=batch_size, shuffle=False))
     return cap, img
 
-
 def gpt2_token_loss(model, batch, reduction="mean"):
     emb, ids, mask = batch
     logits = model(emb, ids, mask)
     loss = F.cross_entropy(logits.reshape(-1, logits.size(-1)), ids.reshape(-1), reduction="none")
     loss = loss * mask.reshape(-1)
     return loss.sum() / mask.sum() if reduction == "mean" else (loss.sum(), mask.sum())
-
 
 @torch.no_grad()
 def gpt2_caption_loss(model, loader, device):
@@ -310,7 +257,6 @@ def gpt2_caption_loss(model, loader, device):
         total, count = total + s.item(), count + n.item()
     return total / count, math.exp(total / count)
 
-
 @torch.no_grad()
 def gpt2_generate_all(model, loader, tokenizer, device, max_length=25):
     model.eval()
@@ -320,8 +266,6 @@ def gpt2_generate_all(model, loader, tokenizer, device, max_length=25):
             hyps.append(tokenize(tokenizer.decode(ids)))         # evaluated with OUR tokenizer
     return hyps
 
-
-# ============================================================================ experiment
 def run_seed(seed, cfg, data, loaders, make_model, device, fns):
     (train_cap, val_cap, test_cap), (_, val_img, test_img) = loaders
     set_seed(seed)
@@ -362,7 +306,6 @@ def run_seed(seed, cfg, data, loaders, make_model, device, fns):
           f"train time {res['train_seconds']:.0f}s")
     return model, res
 
-
 @torch.no_grad()
 def plot_attention_features(model, grid_feats, data, vocab, device, path, indices=(0, 1, 2, 3),
                             max_words=8):
@@ -394,7 +337,6 @@ def plot_attention_features(model, grid_feats, data, vocab, device, path, indice
     fig.savefig(path, dpi=200, bbox_inches="tight")
     plt.close(fig)
 
-
 DEFAULTS = {
     "system": "resnet", "name": None,
     # Transformer decoder (resnet / clip): same as Q4.1
@@ -408,7 +350,6 @@ DEFAULTS = {
     "no_pretrained_weights": False,          # offline smoke test only (random weights)
 }
 SYSTEM_DEFAULTS = {"gpt2": {"lr": 2e-4, "epochs": 8, "warmup_epochs": 1, "patience": 3}}
-
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
@@ -430,7 +371,6 @@ def parse_args():
     args["name"] = args["name"] or {"resnet": "ResNet18+Transformer", "clip": "CLIP+Transformer",
                                     "gpt2": "CLIP+GPT2"}[args["system"]]
     return args
-
 
 def main():
     cfg = parse_args()
@@ -517,7 +457,6 @@ def main():
         plot_attention_features(model, feats["test"]["grid"], data, vocab, device,
                                 out / "attention.png")
     print(f"Saved figures to {out}")
-
 
 if __name__ == "__main__":
     main()

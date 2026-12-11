@@ -1,34 +1,3 @@
-"""Q4.1 (bonus): a Transformer captioner trained from scratch.
-
-Encoder: the CNN from Part 2 (classify.CNN) without its global pooling and classifier, so that it
-returns a grid of 8x8 feature vectors (one per image region). Each region becomes a "visual token"
-(linear projection + learned 2-D positional embedding).
-
-Decoder: a small GPT-2-style Transformer decoder (pre-LayerNorm blocks), written by hand. Each
-block has
-    1. causal (masked) multi-head self-attention over the caption tokens,
-    2. multi-head cross-attention from the caption tokens to the visual tokens   (mode "cross"),
-    3. a position-wise MLP (Linear -> GELU -> Linear),
-each wrapped in a residual connection. Only nn.MultiheadAttention is used from PyTorch; the
-blocks themselves (nn.TransformerDecoderLayer & co. are NOT used).
-
-Alternatively (mode "prefix"), the cross-attention is dropped and the visual tokens are prepended
-to the caption as a prefix: caption tokens attend (causally) to the whole prefix and to the
-previous caption tokens, prefix tokens attend to each other.
-
-Usage (from the src/ folder):
-    python transformer_caption.py                          # default config, 3 seeds
-    python transformer_caption.py --seeds 64 --epochs 5    # quick run
-    python transformer_caption.py --pretrained-cnn ../saves/CNN_best_3seeds/model.pt --freeze-encoder
-    python transformer_caption.py --mode prefix
-    python transformer_caption.py --view output/transformer/<run_dir>   # attention maps only
-
-Outputs (output/transformer/<name>_<timestamp>/): results.json (config, #params, training time,
-per-seed and mean +/- std metrics), curves.png (train/val loss and perplexity, val BLEU-4),
-examples.txt (generated captions for test images), attention.png (cross-attention maps),
-model.pt (last seed).
-"""
-
 import argparse
 import json
 import math
@@ -51,8 +20,6 @@ from train import count_parameters, get_device, set_seed, train
 from utils import make_warmup_cosine_scheduler
 from vocab import Vocab, tokenize
 
-
-# ============================================================================ model: encoder
 class CNNGridEncoder(nn.Module):
     """CNN feature extractor that keeps the spatial grid: (B, 3, 64, 64) -> (B, H*W, d_model).
 
@@ -89,8 +56,6 @@ class CNNGridEncoder(nn.Module):
         f = f.flatten(2).transpose(1, 2)                     # (B, H*W, C), row-major regions
         return self.norm(self.proj(f) + self.pos)            # (B, H*W, d_model)
 
-
-# ============================================================================ model: decoder
 class DecoderBlock(nn.Module):
     """Pre-LN Transformer decoder block (GPT-2 style), optionally with cross-attention."""
 
@@ -121,7 +86,6 @@ class DecoderBlock(nn.Module):
             x = x + self.drop(h)
         x = x + self.ff(self.ln_ff(x))
         return x, weights
-
 
 class TransformerCaptioner(nn.Module):
     """CNN grid encoder + Transformer decoder.
@@ -234,12 +198,9 @@ class TransformerCaptioner(nn.Module):
             return tokens[:, 1:], attn
         return tokens[:, 1:]
 
-
-# ============================================================================ evaluation
 def ids_to_tokens(ids, vocab):
     """Token ids -> list of words, stopping at <eos> and dropping special tokens."""
     return vocab.decode(ids).split()
-
 
 @torch.no_grad()
 def caption_loss(model, cap_loader, pad_id, device):
@@ -256,7 +217,6 @@ def caption_loss(model, cap_loader, pad_id, device):
     loss = total / count
     return loss, math.exp(loss)
 
-
 @torch.no_grad()
 def generate_all(model, img_loader, vocab, device, max_length=25):
     model.eval()
@@ -265,7 +225,6 @@ def generate_all(model, img_loader, vocab, device, max_length=25):
         for ids in model.generate(images.to(device), max_length=max_length).cpu():
             hyps.append(ids_to_tokens(ids, vocab))
     return hyps
-
 
 def caption_metrics(hyps, raw_refs, labels):
     refs = [[tokenize(r) for r in refs] for refs in raw_refs]
@@ -277,8 +236,6 @@ def caption_metrics(hyps, raw_refs, labels):
         "avg_length": sum(map(len, hyps)) / max(1, len(hyps)),
     }
 
-
-# ============================================================================ data
 def load_captioning_data(batch_size=64, min_freq=2, flip=False):
     data = load_coco_dominant10()
     mean, std = channel_stats(data["train"]["images"])
@@ -287,7 +244,6 @@ def load_captioning_data(batch_size=64, min_freq=2, flip=False):
     cap = caption_loaders(data, vocab.encode, pad_id, batch_size, mean=mean, std=std, flip=flip)
     img = image_loaders(data, batch_size, mean, std, flip=False)
     return data, vocab, cap, img, (mean, std)
-
 
 def load_cnn(path):
     """Load a full CNN pickled by classify.py (which pickles it as __main__.CNN)."""
@@ -301,8 +257,6 @@ def load_cnn(path):
         model = cnn
     return model
 
-
-# ============================================================================ experiment
 def make_model(vocab, cfg):
     cnn = load_cnn(cfg["pretrained_cnn"]) if cfg["pretrained_cnn"] else None
     return TransformerCaptioner(
@@ -310,7 +264,6 @@ def make_model(vocab, cfg):
         d_model=cfg["d_model"], n_layers=cfg["n_layers"], n_heads=cfg["n_heads"],
         d_ff=cfg["d_ff"], dropout=cfg["dropout"], mode=cfg["mode"], cnn=cnn,
         freeze_encoder=cfg["freeze_encoder"])
-
 
 def run_seed(seed, cfg, data, vocab, cap_loaders, img_loaders, device):
     train_cap, val_cap, test_cap = cap_loaders
@@ -365,13 +318,10 @@ def run_seed(seed, cfg, data, vocab, cap_loaders, img_loaders, device):
           f"train time {results['train_seconds']:.0f}s")
     return model, results
 
-
 def mean_std(values):
     t = torch.tensor(values, dtype=torch.float64)
     return {"mean": t.mean().item(), "std": t.std(unbiased=True).item() if len(t) > 1 else 0.0}
 
-
-# ============================================================================ plots
 def plot_curves(histories, path):
     fig, axes = plt.subplots(1, 3, figsize=(14, 4))
     for i, h in enumerate(histories):
@@ -399,7 +349,6 @@ def plot_curves(histories, path):
     fig.tight_layout()
     fig.savefig(path, dpi=200, bbox_inches="tight")
     plt.close(fig)
-
 
 @torch.no_grad()
 def plot_attention(model, data, vocab, mean, std, device, path, indices=(0, 1, 2, 3),
@@ -436,7 +385,6 @@ def plot_attention(model, data, vocab, mean, std, device, path, indices=(0, 1, 2
     fig.savefig(path, dpi=200, bbox_inches="tight")
     plt.close(fig)
 
-
 def write_examples(path, results, data, indices):
     hyps = results["test_hyps"]
     with open(path, "w") as f:
@@ -447,8 +395,6 @@ def write_examples(path, results, data, indices):
                 f.write(f"ref {j + 1}:     {ref}\n")
             f.write("\n")
 
-
-# ============================================================================ main
 DEFAULTS = {
     "name": "Transformer",
     "mode": "cross",
@@ -460,7 +406,6 @@ DEFAULTS = {
     "max_gen_len": 25,
     "seeds": [64, 65, 66],
 }
-
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
@@ -480,7 +425,6 @@ def parse_args():
     p.add_argument("--replot", type=str, default=None,
                    help="run dir with results.json: only redraw curves.png (no data needed)")
     return vars(p.parse_args())
-
 
 def main():
     cfg = parse_args()
@@ -551,7 +495,6 @@ def main():
     plot_curves([r["history"] for r in all_results], out / "curves.png")
     plot_attention(model, data, vocab, mean, std, device, out / "attention.png")
     print(f"Saved figures to {out}")
-
 
 if __name__ == "__main__":
     main()

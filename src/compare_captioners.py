@@ -1,17 +1,3 @@
-"""Q4.1: compare the Transformer captioner with the RNN captioners of Part 3.
-
-Reads the results.json files written by caption.py (Part 3, results/<key>/results.json) and by
-transformer_caption.py (Part 4.1, output/transformer/<run>/results.json), recomputes every
-mean +/- std in the same way (sample std, n-1, over the seeds), picks the best RNN by its mean
-validation BLEU-4 (model selection on validation, never on test), prints a side-by-side table
-and optionally saves it as a LaTeX table (--latex). It also plots the validation BLEU-4 per epoch of the best RNN vs the Transformer.
-
-Usage (from src/):
-    python compare_captioners.py --rnn results/cnn_gru results/cnn_lstm results/cnn_gru_frozen \
-        --transformer output/transformer/Transformer_cross_<timestamp> \
-        --plot output/compare_bleu.png --latex output/compare_table.tex
-"""
-
 import argparse
 import json
 from pathlib import Path
@@ -24,11 +10,9 @@ import torch  # noqa: E402
 
 METRICS = ["bleu4", "perplexity", "class_mention", "distinct_1", "distinct_2"]
 
-
 def mean_std(values):
     t = torch.tensor(values, dtype=torch.float64)
     return t.mean().item(), (t.std(unbiased=True).item() if len(t) > 1 else 0.0)
-
 
 def load_run(path):
     """Return a common dict for a results.json of either script."""
@@ -60,10 +44,8 @@ def load_run(path):
         "n_seeds": len(histories),
     }
 
-
 def fmt(ms, digits=2):
     return f"{ms[0]:.{digits}f} ± {ms[1]:.{digits}f}"
-
 
 def main():
     p = argparse.ArgumentParser()
