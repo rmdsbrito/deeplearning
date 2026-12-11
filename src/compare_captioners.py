@@ -3,18 +3,17 @@
 Reads the results.json files written by caption.py (Part 3, results/<key>/results.json) and by
 transformer_caption.py (Part 4.1, output/transformer/<run>/results.json), recomputes every
 mean +/- std in the same way (sample std, n-1, over the seeds), picks the best RNN by its mean
-validation BLEU-4 (model selection on validation, never on test), and prints a Markdown and a
-LaTeX table. It also plots the validation BLEU-4 per epoch of the best RNN vs the Transformer.
+validation BLEU-4 (model selection on validation, never on test), prints a side-by-side table
+and optionally saves it as a LaTeX table (--latex). It also plots the validation BLEU-4 per epoch of the best RNN vs the Transformer.
 
 Usage (from src/):
     python compare_captioners.py --rnn results/cnn_gru results/cnn_lstm results/cnn_gru_frozen \
         --transformer output/transformer/Transformer_cross_<timestamp> \
-        --plot output/compare_bleu.png
+        --plot output/compare_bleu.png --latex output/compare_table.tex
 """
 
 import argparse
 import json
-import math
 from pathlib import Path
 
 import matplotlib
@@ -70,6 +69,7 @@ def main():
     p.add_argument("--rnn", nargs="+", required=True, help="Part 3 result dirs or results.json")
     p.add_argument("--transformer", nargs="+", required=True, help="Part 4.1 run dirs")
     p.add_argument("--plot", default=None, help="save the validation BLEU-4 curves here")
+    p.add_argument("--latex", default=None, help="save the table as LaTeX (.tex) here")
     args = p.parse_args()
 
     rnns = [load_run(r) for r in args.rnn]
@@ -81,33 +81,31 @@ def main():
         print(f"  {r['name']:<35} {fmt(r['val_bleu4'])}{mark}")
 
     rows = [best_rnn] + transformers
-    header = ["Model", "Params", "Val BLEU-4", "Test BLEU-4", "PPL", "Class mention",
-              "Distinct-1", "Distinct-2", "s/epoch", "Train time (s)", "Best epoch"]
-    print("\n| " + " | ".join(header) + " |")
-    print("|" + "---|" * len(header))
-    for r in rows:
-        t = r["test"]
-        cells = [r["name"], f"{r['params'] / 1e6:.2f}M", fmt(r["val_bleu4"]), fmt(t["bleu4"]),
-                 fmt(t["perplexity"]), fmt(t["class_mention"], 3), fmt(t["distinct_1"], 0),
-                 fmt(t["distinct_2"], 0), fmt(r["sec_per_epoch"], 1), fmt(r["train_sec"], 0),
-                 fmt(r["best_epoch"], 1)]
-        print("| " + " | ".join(cells) + " |")
 
-    print("\n% LaTeX")
-    print(r"\begin{tabular}{lrrrrrrr}")
-    print(r"\toprule")
-    print(r"Model & Params & BLEU-4 & PPL & Class mention & Dist-1 / Dist-2 & s/epoch & Train time (s) \\")
-    print(r"\midrule")
-    for r in rows:
-        t = r["test"]
-        pm = lambda ms, d=2: f"${ms[0]:.{d}f} \\pm {ms[1]:.{d}f}$"
-        print(f"{r['name']} & {r['params'] / 1e6:.2f}M & {pm(t['bleu4'])} & {pm(t['perplexity'])} & "
-              f"{pm(t['class_mention'], 3)} & {t['distinct_1'][0]:.0f} / {t['distinct_2'][0]:.0f} & "
-              f"{r['sec_per_epoch'][0]:.1f} & {pm(r['train_sec'], 0)} \\\\")
-    print(r"\bottomrule")
-    print(r"\end{tabular}")
-    print(f"\n(mean ± sample std over {rows[0]['n_seeds']} seeds; test metrics with greedy decoding; "
-          "s/epoch includes the per-epoch validation)")
+    # terminal table: one row per metric, one column per model (easy to read side by side)
+    lines = [
+        ("Parameters", lambda r: f"{r['params'] / 1e6:.2f}M"),
+        ("Val BLEU-4", lambda r: fmt(r["val_bleu4"])),
+        ("Test BLEU-4", lambda r: fmt(r["test"]["bleu4"])),
+        ("Test perplexity", lambda r: fmt(r["test"]["perplexity"])),
+        ("Class mention", lambda r: fmt(r["test"]["class_mention"], 3)),
+        ("Distinct-1", lambda r: fmt(r["test"]["distinct_1"], 0)),
+        ("Distinct-2", lambda r: fmt(r["test"]["distinct_2"], 0)),
+        ("Seconds / epoch", lambda r: fmt(r["sec_per_epoch"], 1)),
+        ("Train time / seed (s)", lambda r: fmt(r["train_sec"], 0)),
+        ("Best epoch", lambda r: fmt(r["best_epoch"], 1)),
+    ]
+    w0 = max(len(name) for name, _ in lines)
+    widths = [max(len(r["name"]), *(len(f(r)) for _, f in lines)) for r in rows]
+    sep = "-" * (w0 + sum(w + 3 for w in widths))
+    print("\n" + sep)
+    print(" " * w0 + "".join(f" | {r['name']:>{w}}" for r, w in zip(rows, widths)))
+    print(sep)
+    for name, f in lines:
+        print(f"{name:<{w0}}" + "".join(f" | {f(r):>{w}}" for r, w in zip(rows, widths)))
+    print(sep)
+    print(f"mean ± sample std over {rows[0]['n_seeds']} seeds; test metrics with greedy decoding; "
+          "s/epoch includes the per-epoch validation")
 
     if args.plot:
         fig, ax = plt.subplots(figsize=(6, 4))
