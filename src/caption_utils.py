@@ -165,7 +165,7 @@ def plot_examples_grid(key, out_dir="results", cols=2):
 
     for ax, (idx_str, cls_name, pred, ref1) in zip(axes_list, entries):
         img = torch.as_tensor(test_imgs[int(idx_str)])
-        if img.ndim == 3 and img.shape[0] == 3:  # converte (C, H, W) -> (H, W, C)
+        if img.ndim == 3 and img.shape[0] == 3: 
             img = img.permute(1, 2, 0)
         ax.imshow(img)
         ax.axis("off")
