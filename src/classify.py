@@ -73,6 +73,21 @@ def predict(model, loader):
     return torch.cat(predictions), torch.cat(labels)
 
 
+@torch.no_grad()
+def evaluate(model, loader):
+    """Return (accuracy, mean cross-entropy loss) of `model` on `loader`."""
+    device = next(model.parameters()).device
+    total_loss, correct, n = 0.0, 0, 0
+    for images, labels in loader:
+        images = images.to(device, non_blocking=True)
+        labels = labels.to(device, non_blocking=True)
+        logits = model(images)
+        total_loss += F.cross_entropy(logits, labels, reduction="sum").item()
+        correct += (logits.argmax(dim=1) == labels).sum().item()
+        n += labels.size(0)
+    return correct / n, total_loss / n
+
+
 def load_classification_data(batch_size=128, flip=False, verbose=False, device=None):
     """Load data, normalize, and optionally print split summaries or preload tensors onto `device`."""
     data = load_coco_dominant10()
@@ -115,7 +130,13 @@ def run_experiment(
     train_loader, val_loader, test_loader = loaders
     print(f"\n--- {name} ---")
     loss_fn = lambda model, batch: F.cross_entropy(model(batch[0]), batch[1])
-    val_fn = lambda model: accuracy(*predict(model, val_loader))
+
+    val_losses = []
+    def val_fn(model):
+        acc, loss = evaluate(model, val_loader)
+        val_losses.append(loss)
+        return acc
+
     histories, val_accs, test_accs = [], [], []
     test_matrices = []
     test_per_class_accs = []
@@ -144,6 +165,7 @@ def run_experiment(
                 "seeds": list(seeds),
             }
 
+        val_losses = []
         history = train(
             model,
             optimizer,
@@ -156,15 +178,18 @@ def run_experiment(
             grad_clip=grad_clip,
             device=device,
         )
+        history["val_loss"] = val_losses
         best_idx = history["best_epoch"] - 1
         best_val = history["val_score"][best_idx]
         test_preds, test_labels = predict(model, test_loader)
         test_acc = accuracy(test_preds, test_labels)
         test_matrix = confusion_matrix(test_preds, test_labels)
         test_per_class = per_class_accuracy(test_preds, test_labels)
+        best_val_loss = history["val_loss"][best_idx] if history["val_loss"] else None
+        val_loss_text = f"{best_val_loss:.4f}" if best_val_loss is not None else "n/a"
         print(
             f"{name} seed {seed}: best epoch {history['best_epoch']}, "
-            f"val acc {best_val:.4f}, test acc {test_acc:.4f}"
+            f"val loss {val_loss_text}, val acc {best_val:.4f}, test acc {test_acc:.4f}"
         )
         print_tables(CLASSES, test_per_class, test_matrix)
         histories.append(history)
@@ -243,11 +268,6 @@ def run_experiment(
     torch.save(model, output_dir / "model.pt")
     print(f"Saved results to: {output_dir}")
 
-    # Q2.4 Layer visualization
-    if isinstance(model, MLP):
-        visualize_model_weights(
-            model, class_names=CLASSES if name == "LogisticRegression" else None
-        )
     return model
 
 
