@@ -18,8 +18,7 @@ python transformer_caption.py --view output/transformer/<run>   # redraw attenti
 ```
 
 Each run writes `output/transformer/<name>_<mode>_<timestamp>/` with `results.json`
-(config, #parameters, training time, val/test BLEU-4, perplexity, class mention, distinct-1/2,
-mean ± std over seeds), `curves.png`, `examples.txt`, `attention.png` and `model.pt`.
+, `curves.png`, `examples.txt`, `attention.png` and `model.pt`.
 `python transformer_caption.py --help` lists all hyperparameters.
 
 ## Part 4.2 — Pretrained models
